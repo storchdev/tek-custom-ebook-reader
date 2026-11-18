@@ -517,7 +517,9 @@ export const bookReaderKeybindMap$ = writableSubject<BookReaderKeybindMap>({
   KeyP: BookReaderAvailableKeybind.TOGGLE_TRACKING,
   p: BookReaderAvailableKeybind.TOGGLE_TRACKING,
   KeyF: BookReaderAvailableKeybind.TOGGLE_TRACKING_FREEZE,
-  f: BookReaderAvailableKeybind.TOGGLE_TRACKING_FREEZE
+  f: BookReaderAvailableKeybind.TOGGLE_TRACKING_FREEZE,
+  KeyS: BookReaderAvailableKeybind.SYNC,
+  s: BookReaderAvailableKeybind.SYNC
 });
 
 export const statisticsTabKeybindMap$ = writableSubject<StatisticsTabKeybindMap>({

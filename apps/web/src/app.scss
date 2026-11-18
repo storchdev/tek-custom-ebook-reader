@@ -443,6 +443,21 @@
     border-radius: 0.25rem;
   }
 
+  .reader-sync-toast {
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--reader-page-text) 13%, transparent);
+    background: color-mix(in srgb, var(--reader-page-bg) 92%, transparent);
+    color: color-mix(in srgb, var(--reader-page-text) 82%, transparent);
+    box-shadow: 0 14px 30px rgba(5, 7, 10, 0.16);
+    backdrop-filter: blur(18px) saturate(125%);
+    font-size: var(--reader-ui-control-font-size);
+    pointer-events: none;
+  }
+
+  .reader-sync-toast--error {
+    color: #dc2626;
+  }
+
   .reader-footer-chapter {
     min-width: 0;
     min-height: 2rem;

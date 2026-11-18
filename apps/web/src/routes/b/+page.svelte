@@ -23,7 +23,7 @@
     timer
   } from 'rxjs';
   import { cubicOut, quintInOut } from 'svelte/easing';
-  import { fly } from 'svelte/transition';
+  import { fade, fly } from 'svelte/transition';
   import { browser } from '$app/environment';
   import { HighlightStyle } from '$lib/data/highlight-style';
   import {
@@ -37,6 +37,8 @@
   import {
     faBookOpen,
     faChevronDown,
+    faCircleCheck,
+    faCircleExclamation,
     faCloudBolt,
     faFlag,
     faHourglassHalf,
@@ -322,6 +324,10 @@
   let dataToReplicateQueue: StorageDataType[] = [];
   let externalStorageHandler: BaseStorageHandler | undefined;
   let externalStorageErrors = 0;
+
+  let syncToast: { success: boolean; message: string } | undefined;
+
+  let syncToastTimer: ReturnType<typeof setTimeout> | undefined;
   let isReplicating = false;
   let storedExploredCharacter = 0;
   let hasBookmarkData = false;
@@ -844,6 +850,7 @@
       dialogManager.dialogs$.next([]);
     }
 
+    clearTimeout(syncToastTimer);
     routeDestroy$.next();
     routeDestroy$.complete();
   });
@@ -1400,7 +1407,8 @@
       changeChapter,
       handleSetCustomReadingPoint,
       trackerDblClickHandler,
-      freezeTrackerPosition
+      freezeTrackerPosition,
+      syncNow
     );
 
     if (!result) return;
@@ -2253,6 +2261,53 @@
     nextChapter$.next(nextChapter.reference);
   }
 
+  /**
+   * Pushes this book's reading data (only newer data is uploaded) and reports the outcome.
+   * The book file itself is left out: its upload is keyed on the last-open time, so it would be
+   * re-uploaded every reading session.
+   */
+  async function syncNow() {
+    if (!externalStorageHandler) {
+      showSyncToast(false, 'No sync target set up');
+      return;
+    }
+
+    if (isReplicating) {
+      return;
+    }
+
+    const syncTypes = [
+      StorageDataType.PROGRESS,
+      StorageDataType.ANNOTATIONS,
+      StorageDataType.STATISTICS,
+      StorageDataType.READING_GOALS
+    ];
+
+    dataToReplicate = [...new Set([...dataToReplicate, ...syncTypes])];
+
+    const pauseTrackerDuringSync = $statisticsEnabled$ && !$isTrackerPaused$;
+
+    if (pauseTrackerDuringSync) {
+      isTrackerPaused$.next(true);
+    }
+
+    try {
+      await executeReplication(false);
+    } finally {
+      if (pauseTrackerDuringSync) {
+        isTrackerPaused$.next(false);
+      }
+    }
+
+    showSyncToast(!externalStorageErrors, externalStorageErrors ? 'Sync failed' : 'Synced');
+  }
+
+  function showSyncToast(success: boolean, message: string) {
+    clearTimeout(syncToastTimer);
+    syncToast = { success, message };
+    syncToastTimer = setTimeout(() => (syncToast = undefined), success ? 1800 : 3500);
+  }
+
   async function executeReplication(isSilent = true) {
     if (isReplicating || !dataToReplicate.length || !$rawBookData$ || !externalStorageHandler) {
       return;
@@ -3021,6 +3076,19 @@
     label="Opening book"
     icon={faBookOpen}
   />
+{/if}
+
+{#if syncToast}
+  <div
+    class="reader-sync-toast writing-horizontal-tb fixed bottom-16 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 px-4 py-2"
+    class:reader-sync-toast--error={!syncToast.success}
+    style={readerChromeStyle}
+    role="status"
+    transition:fade={{ duration: 150 }}
+  >
+    <Fa icon={syncToast.success ? faCircleCheck : faCircleExclamation} />
+    <span>{syncToast.message}</span>
+  </div>
 {/if}
 
 <ReaderFooter

@@ -15,6 +15,7 @@ export enum BookReaderAvailableKeybind {
   PREV_CHAPTER = 'prevChapter',
   PREV_PAGE = 'prevPage',
   SET_READING_POINT = 'setCustomReadingPoint',
+  SYNC = 'sync',
   TOGGLE_TRACKING = 'toggleTracking',
   TOGGLE_TRACKING_FREEZE = 'toggleTrackingFreeze'
 }
