@@ -1111,72 +1111,60 @@
     --settings-tab-index: 0;
     position: relative;
     display: grid;
-    min-height: 2.25rem;
-    flex: 1;
+    height: 100%;
+    min-width: 0;
+    max-width: 30rem;
+    flex: 1 1 30rem;
     grid-template-columns: repeat(var(--settings-tab-count), minmax(0, 1fr));
-    overflow: hidden;
-    border: 1px solid var(--app-chrome-border);
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--app-chrome-bg-strong) 86%, transparent);
-    padding: 0.2rem;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   }
 
   .settings-tabs-indicator {
     position: absolute;
-    top: 0.2rem;
-    bottom: 0.2rem;
-    left: 0.2rem;
-    width: calc((100% - 0.4rem) / var(--settings-tab-count));
-    border: 1px solid color-mix(in srgb, var(--app-accent) 42%, var(--app-chrome-border));
-    border-radius: 999px;
-    background: linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--app-accent) 34%, rgba(255, 255, 255, 0.18)),
-      color-mix(in srgb, var(--app-accent) 22%, rgba(255, 255, 255, 0.1))
-    );
-    box-shadow: 0 10px 24px rgba(5, 7, 10, 0.22);
+    bottom: 0;
+    left: 0;
+    width: calc(100% / var(--settings-tab-count));
+    height: 2px;
+    border-radius: 2px 2px 0 0;
+    background: var(--app-accent);
     transform: translateX(calc(var(--settings-tab-index) * 100%));
-    transition:
-      transform 180ms ease,
-      border-color 140ms ease,
-      background-color 140ms ease;
+    transition: transform 200ms ease;
   }
 
   .settings-tab-button {
     position: relative;
-    z-index: 1;
     display: inline-flex;
     min-width: 0;
     cursor: pointer;
     align-items: center;
     justify-content: center;
-    gap: 0.4rem;
+    gap: 0.45rem;
     overflow: hidden;
-    border-radius: 999px;
     color: var(--app-chrome-muted);
-    font-size: 0.75rem;
-    font-weight: 650;
+    font-size: 0.85rem;
+    font-weight: 500;
     line-height: 1;
     outline: none;
-    transition:
-      color 140ms ease,
-      background-color 140ms ease;
+    transition: color 140ms ease;
   }
 
   .settings-tab-button:hover,
-  .settings-tab-button:focus-visible,
-  .settings-tab-button--active {
+  .settings-tab-button:focus-visible {
     color: var(--app-chrome-text);
   }
 
+  .settings-tab-button--active {
+    color: var(--app-chrome-text);
+    font-weight: 600;
+  }
+
   .settings-tab-button:focus-visible {
-    box-shadow: var(--app-focus-ring);
+    box-shadow: inset var(--app-focus-ring);
   }
 
   .settings-tab-icon {
     flex: 0 0 auto;
-    font-size: 0.95rem;
+    font-size: 0.85rem;
+    opacity: 0.8;
   }
 
   .settings-tab-label {
@@ -1226,7 +1214,7 @@
   .settings-item-header {
     display: flex;
     min-height: 1.5rem;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
     gap: 0.75rem;
   }
@@ -1240,9 +1228,21 @@
     line-height: 1.25;
   }
 
-  .settings-item-title .settings-icon-action {
-    font-size: 0.8rem;
-    opacity: 0.55;
+  .settings-item-description {
+    display: -webkit-box;
+    margin: 0.2rem 0 0;
+    overflow: hidden;
+    cursor: pointer;
+    color: color-mix(in srgb, var(--font-color) 56%, transparent);
+    font-size: 0.775rem;
+    line-height: 1.35;
+    white-space: pre-line;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .settings-item-description--expanded {
+    display: block;
   }
 
   .settings-item-actions {
