@@ -3,7 +3,7 @@
   import BookExportSelection from '$lib/components/book-export/book-export-selection.svelte';
   import DialogTemplate from '$lib/components/dialog-template.svelte';
   import Ripple from '$lib/components/ripple.svelte';
-  import { buttonClasses } from '$lib/css-classes';
+  import { buttonClasses, primaryButtonClasses } from '$lib/css-classes';
   import { StorageKey } from '$lib/data/storage/storage-types';
   import {
     getStorageIconData,
@@ -75,13 +75,13 @@
       bind:dataToReplicate={$lastExportedTypes$}
     />
   </svelte:fragment>
-  <div class="flex grow justify-between" slot="footer">
+  <div class="flex grow flex-wrap justify-end gap-2" slot="footer">
     <button class={buttonClasses} on:click={() => dispatch('close')}>
       Cancel
       <Ripple />
     </button>
     <button
-      class={buttonClasses}
+      class={primaryButtonClasses}
       class:cursor-not-allowed={!$lastExportedTypes$.length}
       disabled={!$lastExportedTypes$.length}
       on:click={replicateData}

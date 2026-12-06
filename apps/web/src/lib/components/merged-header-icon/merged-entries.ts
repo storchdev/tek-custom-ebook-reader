@@ -13,6 +13,7 @@ import {
   faFolderPlus,
   faHashtag,
   faImages,
+  faServer,
   faSignOutAlt,
   faTriangleExclamation
 } from '@fortawesome/free-solid-svg-icons';
@@ -57,5 +58,16 @@ export const mergeEntries = {
     title: 'Import from Folder'
   },
   FILE_IMPORT: { routeId: '', label: 'Import File(s)', icon: faFileArrowUp, title: 'Import Files' },
-  BACKUP_IMPORT: { routeId: '', label: 'Import Backup', icon: faFileZipper, title: 'Import Backup' }
+  BACKUP_IMPORT: {
+    routeId: '',
+    label: 'Import Backup',
+    icon: faFileZipper,
+    title: 'Import Backup'
+  },
+  SERVER_IMPORT: {
+    routeId: '',
+    label: 'Import from Server',
+    icon: faServer,
+    title: 'Import books from the library folder of your ttu-sync server'
+  }
 };

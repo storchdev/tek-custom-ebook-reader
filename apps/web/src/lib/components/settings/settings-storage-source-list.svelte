@@ -1,7 +1,6 @@
 <script lang="ts">
   import { browser } from '$app/environment';
   import {
-    faCircleQuestion,
     faCloudArrowUp,
     faPenToSquare,
     faPlus,
@@ -11,7 +10,6 @@
     faTriangleExclamation
   } from '@fortawesome/free-solid-svg-icons';
   import MessageDialog from '$lib/components/message-dialog.svelte';
-  import Popover from '$lib/components/popover/popover.svelte';
   import Ripple from '$lib/components/ripple.svelte';
   import SettingsStorageSource from '$lib/components/settings/settings-storage-source.svelte';
   import { buttonClasses } from '$lib/css-classes';
@@ -218,22 +216,16 @@
   }
 </script>
 
-<div class="settings-section sm:col-span-2 lg:col-span-3">
+<div class="settings-section">
   <div class="settings-section-header">
-    <div class="flex grow">
-      <h1 class="settings-section-title">
-        <span class="capitalize">Storage Sources</span>
-      </h1>
-      <Popover contentText={listTooltip} contentStyles="padding: 0.5rem;">
-        <Fa icon={faCircleQuestion} slot="icon" class="settings-icon-action" />
-      </Popover>
+    <div class="min-w-0">
+      <h1 class="settings-section-title">Storage Sources</h1>
+      <p class="settings-item-description settings-item-description--expanded">{listTooltip}</p>
       {#if $autoReplication$ !== AutoReplicationType.Off && !$syncTarget$}
-        <Popover
-          contentText={'Auto import/export enabled but no source as sync target from list selected'}
-          contentStyles="padding: 0.25rem;"
-        >
-          <Fa icon={faTriangleExclamation} slot="icon" class="settings-icon-action" />
-        </Popover>
+        <p class="mt-1 flex items-center gap-1.5 text-xs text-[color:var(--app-danger)]">
+          <Fa icon={faTriangleExclamation} />
+          Auto import/export is on but no source is set as sync target
+        </p>
       {/if}
     </div>
     <button
@@ -244,16 +236,14 @@
         modifyStorageSource();
       }}
     >
-      <div class="flex items-center justify-center">
-        <Fa icon={faPlus} />
-        <span class="ml-1 hidden sm:block">Add</span>
-      </div>
+      <Fa icon={faPlus} />
+      <span class="hidden sm:block">Add</span>
       <Ripple />
     </button>
   </div>
-  <div class="mt-6">
+  <div class="mt-4">
     {#if !listLoading && storageSources}
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {#each storageSources as storageSource (storageSource.name)}
           {@const icon = getStorageIconData(storageSource.type)}
           {@const isDefault = isAppDefault(storageSource.name)}
@@ -268,18 +258,18 @@
               $webDavStorageSource$
             ]
           )}
-          <div class="rounded-lg border border-[color:var(--app-surface-border)] p-4">
-            <div class="flex">
-              <svg
-                class="inline-block h-6 w-6 self-center"
-                xmlns="http://www.w3.org/2000/svg"
-                viewBox={icon.viewBox}
-              >
-                <path class="fill-current" d={icon.d} />
-              </svg>
-              <div class="ml-3 self-center">{storageSource.name}</div>
+          <div class="settings-source-card">
+            <svg
+              class="h-5 w-5 flex-none opacity-80"
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox={icon.viewBox}
+            >
+              <path class="fill-current" d={icon.d} />
+            </svg>
+            <div class="min-w-0 flex-1 truncate text-sm font-medium" title={storageSource.name}>
+              {storageSource.name}
             </div>
-            <div class="mt-4 flex flex-wrap gap-2">
+            <div class="flex flex-none gap-1.5">
               <div
                 tabindex="0"
                 role="button"
@@ -296,7 +286,7 @@
                 role="button"
                 title="Toggle source as sync target"
                 class="settings-icon-action"
-                class:opacity-50={!storageSourceIsSyncTarget}
+                class:settings-icon-action--on={storageSourceIsSyncTarget}
                 on:click={() =>
                   syncTarget$.next($syncTarget$ === storageSource.name ? '' : storageSource.name)}
                 on:keyup={dummyFn}
@@ -308,7 +298,7 @@
                 role="button"
                 title="Toggle source as data source for this type"
                 class="settings-icon-action"
-                class:opacity-50={!storageSourceIsSourceDefault}
+                class:settings-icon-action--on={storageSourceIsSourceDefault}
                 on:click={() =>
                   setStorageSourceDefault(
                     storageSourceIsSourceDefault ? '' : storageSource.name,
@@ -322,7 +312,7 @@
                 tabindex="0"
                 role="button"
                 title="Delete source"
-                class="settings-icon-action"
+                class="settings-icon-action settings-icon-action--danger-hover"
                 class:hidden={isDefault}
                 on:click={() =>
                   deleteStorageSource(

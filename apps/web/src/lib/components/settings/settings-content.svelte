@@ -20,6 +20,8 @@
     optionsForFuriganaStyle,
     optionsForImportHTMLFixes,
     optionsForMergeMode,
+    optionsForDictionaryLookupMode,
+    optionsForHighlightStyle,
     optionsForPaginationTransitionMode,
     optionsForReplicationSaveBehavior,
     optionsForTextMarginMode,
@@ -32,6 +34,8 @@
   import SettingsStorageSourceList from '$lib/components/settings/settings-storage-source-list.svelte';
   import SettingsUserFontDialog from '$lib/components/settings/settings-user-font-dialog.svelte';
   import { inputClasses } from '$lib/css-classes';
+  import { DictionaryLookupMode } from '$lib/data/dictionary-lookup-mode';
+  import type { HighlightStyle } from '$lib/data/highlight-style';
   import { dialogManager } from '$lib/data/dialog-manager';
   import { LocalFont } from '$lib/data/fonts';
   import { FuriganaStyle } from '$lib/data/furigana-style';
@@ -136,6 +140,12 @@
   export let selectionToBookmarkEnabled: boolean;
 
   export let enableTapEdgeToFlip: boolean;
+
+  export let dictionaryLookupMode: DictionaryLookupMode;
+
+  export let dictionaryPitchAccent: boolean;
+
+  export let highlightStyle: HighlightStyle;
 
   export let pageColumns: number;
 
@@ -401,7 +411,7 @@
 
 <div class="settings-page-grid">
   {#if activeSettings === 'Reader'}
-    <div class="lg:col-span-2">
+    <div class="settings-item--wide">
       <SettingsItemGroup title="Theme">
         <ButtonToggleGroup
           options={optionsForTheme}
@@ -421,7 +431,8 @@
         >
           {#if browser}
             <button
-              class="setting-toggle-button m-1 p-2 text-lg"
+              class="setting-toggle-button setting-toggle-button--swatch"
+              title="Add custom theme"
               on:click={() =>
                 dialogManager.dialogs$.next([
                   {
@@ -430,7 +441,7 @@
                   }
                 ])}
             >
-              <Fa icon={faPlus} class="mx-2" />
+              <Fa icon={faPlus} />
               <Ripple />
             </button>
           {/if}
@@ -616,6 +627,35 @@
         }}
       />
     </SettingsItemGroup>
+    <SettingsItemGroup
+      title="Highlight Style"
+      tooltip={'Full: highlights cover the whole height of the text. Marker: a stripe over the lower part, like a highlighter pen (horizontal text only).'}
+    >
+      <ButtonToggleGroup
+        options={optionsForHighlightStyle}
+        bind:selectedOptionId={highlightStyle}
+      />
+    </SettingsItemGroup>
+    <SettingsItemGroup
+      title="Tap to Look Up"
+      tooltip={'Tap a Japanese word to see its dictionary entry, without a browser extension. Needs a WebDAV storage source on a ttu-sync server started with -dict. Touch: only for touch screens (keeps mouse hover for Yomitan). Long press still selects text for highlights.'}
+    >
+      <ButtonToggleGroup
+        options={optionsForDictionaryLookupMode}
+        bind:selectedOptionId={dictionaryLookupMode}
+      />
+    </SettingsItemGroup>
+    {#if dictionaryLookupMode !== DictionaryLookupMode.OFF}
+      <SettingsItemGroup
+        title="Dictionary Pitch Accent"
+        tooltip={'Draw the pitch accent over the reading in the dictionary. Needs a pitch accent dictionary (Yomitan format, e.g. Kanjium) next to Jitendex on the server.'}
+      >
+        <ButtonToggleGroup
+          options={optionsForToggle}
+          bind:selectedOptionId={dictionaryPitchAccent}
+        />
+      </SettingsItemGroup>
+    {/if}
     {#if autoBookmark}
       <SettingsItemGroup title="Auto Bookmark Time" tooltip={'Time in s for Auto Bookmark'}>
         <input
@@ -863,7 +903,7 @@
       <div class="flex items-center">
         <ButtonToggleGroup options={optionsForToggle} bind:selectedOptionId={persistentStorage} />
         {#if storageQuota}
-          <div class="ml-4">{storageQuota}</div>
+          <div class="ml-3 text-sm opacity-70">{storageQuota}</div>
         {/if}
       </div>
     </SettingsItemGroup>

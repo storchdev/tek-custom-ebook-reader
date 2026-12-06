@@ -3,7 +3,7 @@
   import DialogTemplate from '$lib/components/dialog-template.svelte';
   import Ripple from '$lib/components/ripple.svelte';
   import SettingsCustomThemeInput from '$lib/components/settings/settings-custom-theme-input.svelte';
-  import { buttonClasses, inputClasses } from '$lib/css-classes';
+  import { buttonClasses, inputClasses, primaryButtonClasses } from '$lib/css-classes';
   import { customThemes$, theme$ } from '$lib/data/store';
   import { availableThemes, type CustomThemeValue, type ThemeOption } from '$lib/data/theme-option';
   import { createEventDispatcher, onMount } from 'svelte';
@@ -259,12 +259,12 @@
     </div>
     <div class="flex mt-4" />
   </div>
-  <div class="mt-2 flex grow justify-between" slot="footer">
+  <div class="flex grow flex-wrap justify-end gap-2" slot="footer">
     <button class={buttonClasses} on:click={() => dispatch('close')}>
       Cancel
       <Ripple />
     </button>
-    <button class={buttonClasses} on:click={handleSave}>
+    <button class={primaryButtonClasses} on:click={handleSave}>
       Save
       <Ripple />
     </button>

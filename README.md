@@ -23,6 +23,8 @@ The app runs fully in the browser (can be used offline), can be installed as a P
 - Import, export, and sync book data, bookmarks, annotations, statistics, reading goals, audiobook progress, and subtitles.
 - Store data in the browser, ZIP backups, Google Drive, OneDrive, any WebDAV server, or a browser-supported filesystem source.
 - Sync between devices through your own server with the bundled lightweight sync server (see [Self-Hosted Sync Server](#self-hosted-sync-server)).
+- Tap a Japanese word to look it up, on phones too, without Yomitan: the sync server serves any Yomitan dictionary (e.g. Jitendex, plus pitch accents), and conjugations are traced back to the dictionary form. Long press still selects text for highlights.
+- Keep your books in a folder on the sync server and import them from any device.
 - Highlight deletions sync too: deleted highlights stay deleted on every device instead of coming back on the next sync.
 - Configure automatic import/export up, down, or both ways with new-only or overwrite behavior.
 - Request persistent browser storage, use offline/installable PWA support, and optionally keep the screen awake while reading.
@@ -152,7 +154,7 @@ npx serve apps/web/build
 
 ### Self-Hosted Sync Server
 
-`apps/sync-server` is a small Go server (one ~6 MB binary, a few MB of RAM) that serves a password-protected WebDAV share for syncing and, optionally, the reader itself on the same address. It fits on a cheap VPS.
+`apps/sync-server` is a small Go server (one ~6 MB binary, a few MB of RAM, ~100 MB with a dictionary) that serves a password-protected WebDAV share for syncing and, optionally, the reader itself on the same address. It fits on a cheap VPS.
 
 ```sh
 git clone https://github.com/storchdev/tek-custom-ebook-reader.git
@@ -164,6 +166,8 @@ TTU_USER=me TTU_PASS=change-me apps/sync-server/ttu-sync -app apps/web/build -da
 ```
 
 Then on each device: Settings → Data → Storage Sources → Add → **WebDAV (self-hosted)**, with server URL `https://your-server/dav/`, and tick **Is Sync Target** and **Is Source Default**. Set **Auto Import/Export** to `All`.
+
+Add `-dict path/to/jitendex-yomitan.zip` for tap-to-look-up in the reader and `-library path/to/books` to import books from the server on any device.
 
 See [apps/sync-server/README.md](apps/sync-server/README.md) for the full VPS setup (systemd, HTTPS with Caddy or nginx, hosting under a path like `/reader`, updating, CORS).
 

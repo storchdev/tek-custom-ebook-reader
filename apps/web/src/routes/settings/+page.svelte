@@ -24,6 +24,9 @@
     enableFontVPAL$,
     enableReaderWakeLock$,
     enableTapEdgeToFlip$,
+    dictionaryLookupMode$,
+    dictionaryPitchAccent$,
+    highlightStyle$,
     enableTextJustification$,
     enableTextWrapPretty$,
     enableVerticalFontKerning$,
@@ -147,7 +150,7 @@
 </div>
 
 <div class="{pxScreen} h-full pt-16 xl:pt-14">
-  <div class="max-w-6xl">
+  <div class="settings-page">
     <SettingsContent
       {activeSettings}
       {storageQuota}
@@ -186,6 +189,9 @@
       bind:customReadingPointEnabled={$customReadingPointEnabled$}
       bind:selectionToBookmarkEnabled={$selectionToBookmarkEnabled$}
       bind:enableTapEdgeToFlip={$enableTapEdgeToFlip$}
+      bind:dictionaryLookupMode={$dictionaryLookupMode$}
+      bind:dictionaryPitchAccent={$dictionaryPitchAccent$}
+      bind:highlightStyle={$highlightStyle$}
       bind:pageColumns={$pageColumns$}
       bind:paginationTransitionMode={$paginationTransitionMode$}
       bind:persistentStorage={$persistentStorage$}

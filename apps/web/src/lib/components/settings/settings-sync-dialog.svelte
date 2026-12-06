@@ -2,7 +2,7 @@
   import { faArrowsUpDown } from '@fortawesome/free-solid-svg-icons';
   import DialogTemplate from '$lib/components/dialog-template.svelte';
   import Ripple from '$lib/components/ripple.svelte';
-  import { baseIconClasses, buttonClasses } from '$lib/css-classes';
+  import { baseIconClasses, buttonClasses, primaryButtonClasses } from '$lib/css-classes';
   import { InternalStorageSources, StorageKey } from '$lib/data/storage/storage-types';
   import type { BooksDbStorageSource } from '$lib/data/database/books-db/versions/books-db';
   import type { SyncSelection } from '$lib/data/dialog-manager';
@@ -105,12 +105,12 @@
       </select>
     </div>
   </svelte:fragment>
-  <div class="flex grow justify-between" slot="footer">
+  <div class="flex grow flex-wrap justify-end gap-2" slot="footer">
     <button class={buttonClasses} on:click={() => closeDialog(true)}>
       Cancel
       <Ripple />
     </button>
-    <button class={buttonClasses} on:click={() => closeDialog()}>
+    <button class={primaryButtonClasses} on:click={() => closeDialog()}>
       Confirm
       <Ripple />
     </button>

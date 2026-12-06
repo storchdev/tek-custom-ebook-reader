@@ -20,7 +20,7 @@ interface WebDavFile extends ExternalFile {
   isCollection: boolean;
 }
 
-interface WebDavCredentials {
+export interface WebDavCredentials {
   baseUrl: string;
   authorization: string;
 }
@@ -249,46 +249,8 @@ export class WebDavStorageHandler extends ApiStorageHandler {
     );
   }
 
-  private async getCredentials(): Promise<WebDavCredentials> {
-    const cached = webDavCredentials.get(this.storageSourceName);
-
-    if (cached) {
-      return cached;
-    }
-
-    if (!this.storageSourceName) {
-      throw new Error('No WebDAV storage source configured');
-    }
-
-    const db = await database.db;
-    const storageSource = await db.get('storageSource', this.storageSourceName);
-
-    if (!storageSource) {
-      throw new Error(`No storage source with name ${this.storageSourceName} found`);
-    }
-
-    const unlockResult = await unlockStorageData(
-      storageSource,
-      'You are trying to access protected data',
-      {
-        action: `Enter the correct password for ${this.storageSourceName} to proceed`,
-        encryptedData: storageSource.data,
-        forwardSecret: true
-      }
-    );
-
-    if (!unlockResult?.clientId) {
-      throw new Error('Unable to unlock required data');
-    }
-
-    const credentials = WebDavStorageHandler.toCredentials(
-      unlockResult.clientId,
-      unlockResult.clientSecret
-    );
-
-    webDavCredentials.set(this.storageSourceName, credentials);
-
-    return credentials;
+  private getCredentials(): Promise<WebDavCredentials> {
+    return getWebDavCredentials(this.storageSourceName);
   }
 
   static toCredentials(url: string, userAndPassword: string): WebDavCredentials {
@@ -414,4 +376,50 @@ export class WebDavStorageHandler extends ApiStorageHandler {
     this.titleToFiles.set(title, files);
     this.titleToBookCard.set(title, bookCard);
   }
+}
+
+/**
+ * Base URL and Authorization header of a WebDAV storage source, asking for its
+ * password once per tab if it is protected.
+ */
+export async function getWebDavCredentials(storageSourceName: string): Promise<WebDavCredentials> {
+  const cached = webDavCredentials.get(storageSourceName);
+
+  if (cached) {
+    return cached;
+  }
+
+  if (!storageSourceName) {
+    throw new Error('No WebDAV storage source configured');
+  }
+
+  const db = await database.db;
+  const storageSource = await db.get('storageSource', storageSourceName);
+
+  if (!storageSource) {
+    throw new Error(`No storage source with name ${storageSourceName} found`);
+  }
+
+  const unlockResult = await unlockStorageData(
+    storageSource,
+    'You are trying to access protected data',
+    {
+      action: `Enter the correct password for ${storageSourceName} to proceed`,
+      encryptedData: storageSource.data,
+      forwardSecret: true
+    }
+  );
+
+  if (!unlockResult?.clientId) {
+    throw new Error('Unable to unlock required data');
+  }
+
+  const credentials = WebDavStorageHandler.toCredentials(
+    unlockResult.clientId,
+    unlockResult.clientSecret
+  );
+
+  webDavCredentials.set(storageSourceName, credentials);
+
+  return credentials;
 }

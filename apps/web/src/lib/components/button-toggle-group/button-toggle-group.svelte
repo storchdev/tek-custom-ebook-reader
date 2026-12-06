@@ -24,16 +24,16 @@
   }
 </script>
 
-<div class="-m-1 flex flex-wrap">
+<div class="setting-toggle-group">
   {#each options as option}
-    <div class="flex">
+    <div class="flex items-center gap-1">
       <button
         title={option.id}
-        class="setting-toggle-button m-1 p-2 text-lg"
+        class="setting-toggle-button"
+        class:setting-toggle-button--swatch={option.thickBorders}
         class:setting-toggle-button--selected={option.id === selectedOptionId}
         class:setting-toggle-button--selected-inverted={option.id === selectedOptionId &&
           invertColors}
-        class:border-4={option.thickBorders && option.id === selectedOptionId}
         style={mapToStyleString(option.style)}
         on:click={() => (selectedOptionId = option.id)}
       >

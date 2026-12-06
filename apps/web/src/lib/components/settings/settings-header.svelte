@@ -22,20 +22,11 @@
       icon: faClock
     }
   ];
-
-  $: activeSettingsIndex = Math.max(
-    settingItems.findIndex((settingItem) => settingItem.label === activeSettings),
-    0
-  );
 </script>
 
 <div class={baseHeaderClasses}>
-  <div class="{pxScreen} flex items-center gap-2 px-2 md:px-5">
-    <div
-      class="settings-tabs"
-      style={`--settings-tab-count: ${settingItems.length}; --settings-tab-index: ${activeSettingsIndex};`}
-    >
-      <span class="settings-tabs-indicator" aria-hidden="true"></span>
+  <div class="{pxScreen} settings-page flex h-full items-center gap-2">
+    <div class="settings-tabs">
       {#each settingItems as settingItem (settingItem.label)}
         <button
           type="button"
@@ -50,6 +41,7 @@
         </button>
       {/each}
     </div>
+    <div class="flex-1"></div>
     <MergedHeaderIcon {leavePageLink} />
   </div>
 </div>

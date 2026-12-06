@@ -13,4 +13,5 @@ export const nTranslateXHeaderFa = '-translate-x-4 xl:-translate-x-3';
 export const translateXHeaderFa = 'translate-x-4 xl:translate-x-3';
 export const inputClasses = 'settings-input';
 export const buttonClasses = 'app-button';
+export const primaryButtonClasses = 'app-button app-button--primary';
 export const baseIconClasses = `app-icon-button m-1 flex h-10 w-10 cursor-pointer select-none items-center justify-center text-xl xl:h-8 xl:w-8 xl:text-lg ${pHeaderMat} ${opacityHeaderIcon}`;

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { faArrowDown19 } from '@fortawesome/free-solid-svg-icons';
+  import { faPercent } from '@fortawesome/free-solid-svg-icons';
   import Fa from 'svelte-fa';
   import Popover from '../popover/popover.svelte';
   import SettingsDimensionContent from './settings-dimension-content.svelte';
@@ -10,6 +10,8 @@
 </script>
 
 <Popover>
-  <Fa icon={faArrowDown19} slot="icon" class="settings-icon-action" />
+  <span slot="icon" class="settings-icon-action" title="Set as a share of the screen">
+    <Fa icon={faPercent} />
+  </span>
   <SettingsDimensionContent slot="content" {isFirstDimension} {isVertical} bind:dimensionValue />
 </Popover>

@@ -291,7 +291,12 @@
 
   function attachSpanListeners(annotation: BooksDbAnnotation, span: HTMLSpanElement) {
     const getCurrentAnnotation = () => annotationsById.get(annotation.id);
-    const pointerEnter = () => {
+    const pointerEnter = (event: PointerEvent) => {
+      // touch has no hover: a tap is a click (or a dictionary lookup on the reader page)
+      if (event.pointerType !== 'mouse') {
+        return;
+      }
+
       const currentAnnotation = getCurrentAnnotation();
 
       if (currentAnnotation) {
@@ -1534,11 +1539,7 @@
   :global(.book-annotation-highlight) {
     --book-annotation-base: #f5c84b;
     border-radius: 0.18em;
-    background: linear-gradient(
-      to top,
-      color-mix(in srgb, var(--book-annotation-base) 44%, transparent) 0 62%,
-      transparent 62%
-    );
+    background: color-mix(in srgb, var(--book-annotation-base) 44%, transparent);
     box-decoration-break: clone;
     -webkit-box-decoration-break: clone;
     cursor: pointer;
@@ -1553,21 +1554,32 @@
 
   :global(.book-annotation-highlight:hover),
   :global(.book-annotation-highlight:focus-visible) {
+    background: color-mix(in srgb, var(--book-annotation-base) 64%, transparent);
+    filter: saturate(1.06);
+  }
+
+  /* Settings → Highlight Style → Marker: a stripe over the lower part (horizontal text) */
+  :global(.ttu-highlight-marker .book-content--writing-horizontal-rl .book-annotation-highlight) {
+    background: linear-gradient(
+      to top,
+      color-mix(in srgb, var(--book-annotation-base) 44%, transparent) 0 62%,
+      transparent 62%
+    );
+  }
+
+  :global(
+    .ttu-highlight-marker .book-content--writing-horizontal-rl .book-annotation-highlight:hover
+  ),
+  :global(
+    .ttu-highlight-marker
+      .book-content--writing-horizontal-rl
+      .book-annotation-highlight:focus-visible
+  ) {
     background: linear-gradient(
       to top,
       color-mix(in srgb, var(--book-annotation-base) 64%, transparent) 0 62%,
       transparent 62%
     );
-    filter: saturate(1.06);
-  }
-
-  :global(.book-content--writing-vertical-rl .book-annotation-highlight) {
-    background: color-mix(in srgb, var(--book-annotation-base) 44%, transparent);
-  }
-
-  :global(.book-content--writing-vertical-rl .book-annotation-highlight:hover),
-  :global(.book-content--writing-vertical-rl .book-annotation-highlight:focus-visible) {
-    background: color-mix(in srgb, var(--book-annotation-base) 64%, transparent);
   }
 
   :global(.book-annotation-highlight--active),
