@@ -1,47 +1,47 @@
 <script lang="ts">
-  import { faBookOpenReader, faClock, faDatabase } from '@fortawesome/free-solid-svg-icons';
+  import { faArrowLeft, faBookOpen } from '@fortawesome/free-solid-svg-icons';
   import Fa from 'svelte-fa';
-  import MergedHeaderIcon from '$lib/components/merged-header-icon/merged-header-icon.svelte';
-  import Ripple from '$lib/components/ripple.svelte';
-  import { baseHeaderClasses, pxScreen } from '$lib/css-classes';
+  import { pagePath } from '$lib/data/env';
 
-  export let leavePageLink: string;
+  export let bookPageLink: string | undefined;
   export let activeSettings: string;
 
-  const settingItems = [
-    {
-      label: 'Reader',
-      icon: faBookOpenReader
-    },
-    {
-      label: 'Data',
-      icon: faDatabase
-    },
-    {
-      label: 'Statistics',
-      icon: faClock
-    }
-  ];
+  const settingItems = ['Reader', 'Sound', 'Data', 'Statistics'];
 </script>
 
-<div class={baseHeaderClasses}>
-  <div class="{pxScreen} settings-page flex h-full items-center gap-2">
-    <div class="settings-tabs">
-      {#each settingItems as settingItem (settingItem.label)}
+<header class="app-header settings-page-header">
+  <div class="settings-page-container settings-header-row">
+    <div class="settings-page-heading">
+      <a
+        class="settings-back-link"
+        href={`${pagePath}/manage`}
+        aria-label="Back to library"
+        title="Back to library"
+      >
+        <Fa icon={faArrowLeft} /><span>Library</span>
+      </a>
+    </div>
+    <nav class="settings-tabs" aria-label="Settings categories">
+      {#each settingItems as label (label)}
         <button
           type="button"
           class="settings-tab-button"
-          class:settings-tab-button--active={activeSettings === settingItem.label}
-          aria-pressed={activeSettings === settingItem.label}
-          on:click={() => (activeSettings = settingItem.label)}
+          class:settings-tab-button--active={activeSettings === label}
+          aria-pressed={activeSettings === label}
+          on:click={() => (activeSettings = label)}>{label}</button
         >
-          <Fa class="settings-tab-icon" icon={settingItem.icon} />
-          <span class="settings-tab-label">{settingItem.label}</span>
-          <Ripple />
-        </button>
       {/each}
-    </div>
-    <div class="flex-1"></div>
-    <MergedHeaderIcon {leavePageLink} />
+    </nav>
+    {#if bookPageLink}
+      <a
+        class="settings-back-link settings-resume-link"
+        href={bookPageLink}
+        aria-label="Back to book"
+        data-sound="none"
+        title="Back to book"
+      >
+        <Fa icon={faBookOpen} /><span>Back to book</span>
+      </a>
+    {/if}
   </div>
-</div>
+</header>

@@ -1,7 +1,7 @@
 <script lang="ts">
   import DialogTemplate from '$lib/components/dialog-template.svelte';
   import Ripple from '$lib/components/ripple.svelte';
-  import { buttonClasses, primaryButtonClasses } from '$lib/css-classes';
+  import { buttonClasses, inputClasses, primaryButtonClasses } from '$lib/css-classes';
   import { createEventDispatcher } from 'svelte';
 
   export let dialogHeader: string;
@@ -31,6 +31,8 @@
   <svelte:fragment slot="header">{dialogHeader}</svelte:fragment>
   <div class="flex flex-col text-sm sm:text-base" slot="content">
     <input
+      class={inputClasses}
+      aria-label={dialogHeader}
       type="number"
       min={minValue}
       max={maxValue}

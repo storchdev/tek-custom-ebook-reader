@@ -26,6 +26,7 @@
     userFonts$
   } from '$lib/data/store';
   import { clearRange, createRange, pulseElement } from '$lib/functions/range-util';
+  import { getReaderViewportRect } from '$lib/functions/reader-viewport';
   import {
     ReaderReferenceAttribute,
     findReaderTargetElement,
@@ -39,7 +40,8 @@
     waitForReaderFontLoad
   } from '$lib/functions/reader-typography';
   import { getExternalTargetElement, isMobile$ } from '$lib/functions/utils';
-  import { faBookmark, faSpinner } from '@fortawesome/free-solid-svg-icons';
+  import { faBookmark } from '@fortawesome/free-solid-svg-icons';
+  import ReaderLoadingScreen from '../reader-loading-screen.svelte';
   import {
     BehaviorSubject,
     combineLatest,
@@ -48,6 +50,7 @@
     filter,
     fromEvent,
     map,
+    merge,
     skip,
     Subject,
     switchMap,
@@ -65,8 +68,9 @@
   } from '../types';
   import { BookmarkManagerPaginated } from './bookmark-manager-paginated';
   import { PageManagerPaginated } from './page-manager-paginated';
+  import SectionContinuation from './section-continuation.svelte';
   import { SectionCharacterStatsCalculator } from './section-character-stats-calculator';
-  import { createEventDispatcher, onDestroy, onMount } from 'svelte';
+  import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte';
   import { getParagraphNodes } from '../get-paragraph-nodes';
 
   export let htmlContent: string;
@@ -161,11 +165,19 @@
 
   let scrollEl: HTMLElement | undefined;
 
+  let windowEl: HTMLElement | undefined;
+
   let contentEl: HTMLElement | undefined;
+
+  let sectionContentEl: HTMLElement | undefined;
+
+  let motionEl: HTMLElement | undefined;
 
   let tailSpacerEl: HTMLElement | undefined;
 
   let calculator: SectionCharacterStatsCalculator | undefined;
+
+  let preparedCalculator: SectionCharacterStatsCalculator | undefined;
 
   let calculatorSectionIndex = -1;
 
@@ -186,6 +198,10 @@
 
   let allowDisplay = false;
 
+  let restoringPosition = false;
+
+  let contentRevision = 0;
+
   let displayedHtml = '';
 
   let displayedSectionIndex = -1;
@@ -193,8 +209,6 @@
   let displayedSectionRenderToken = 0;
 
   let displayedSectionMountKey = 0;
-
-  let skipFirstHtmlLoad = true;
 
   let previousIntendedCount = 0;
 
@@ -283,6 +297,42 @@
 
   $: columnCount = verticalMode ? 1 : pageColumns || Math.ceil(width / 1000);
 
+  $: pageBleed =
+    browser && windowEl
+      ? getPageBleed(windowEl, width, height, verticalMode, paginationTransitionMode)
+      : 0;
+
+  $: followingSection = sections[displayedSectionIndex + 1];
+  $: nextSectionTitle = getSectionTitle(followingSection, tocTargets);
+
+  function getSectionTitle(section: ReaderSection | undefined, targets: TocTarget[]) {
+    if (!section) return 'Next section';
+    const target =
+      targets.find((entry) => entry.id === section.id) ||
+      (section.sourceHref && targets.find((entry) => entry.sourceHref === section.sourceHref));
+    return target ? target.label : 'Next section';
+  }
+
+  function getPageBleed(
+    element: HTMLElement,
+    pageWidth: number,
+    pageHeight: number,
+    vertical: boolean,
+    transitionMode: PaginationTransitionMode
+  ) {
+    if (transitionMode !== PaginationTransitionMode.Glide || !element.parentElement) return 0;
+
+    const parentStyle = getComputedStyle(element.parentElement);
+    const availableSpace = vertical
+      ? window.innerHeight -
+        parseFloat(parentStyle.paddingTop) -
+        parseFloat(parentStyle.paddingBottom) -
+        pageHeight
+      : window.innerWidth - pageWidth - 16;
+
+    return Math.max(0, Math.min(192, Math.floor(availableSpace / 2)));
+  }
+
   $: if (browser) {
     const nextActiveTocLayoutKey = [
       displayedSectionIndex,
@@ -300,6 +350,9 @@
 
   $: {
     if (htmlContent) {
+      contentRevision += 1;
+      allowDisplay = false;
+      restoringPosition = false;
       scrollWhenReady = true;
     }
   }
@@ -312,7 +365,7 @@
   }
 
   $: {
-    if (contentEl && scrollEl && tailSpacerEl && sections) {
+    if (contentEl && motionEl && scrollEl && tailSpacerEl && sections) {
       setPageManager(
         new PageManagerPaginated(
           contentEl,
@@ -328,23 +381,29 @@
           verticalMode,
           paginationTransitionMode,
           pageChange$,
-          sectionRenderComplete$
+          sectionRenderComplete$,
+          pageBleed,
+          motionEl
         )
       );
     }
   }
 
   $: {
-    if (calculator && width && height && !loadingState) {
+    if (calculator && calculator === preparedCalculator && width && height && !loadingState) {
       const c = calculator;
       const sectionIndex = calculatorSectionIndex;
 
-      requestAnimationFrame(() => {
-        if (c !== calculator || sectionIndex !== calculatorSectionIndex) {
+      void tick().then(() => {
+        if (
+          c !== calculator ||
+          c !== preparedCalculator ||
+          sectionIndex !== calculatorSectionIndex
+        ) {
           return;
         }
 
-        onContentDisplayChange(c, sectionIndex);
+        void onContentDisplayChange(c, sectionIndex);
       });
     }
   }
@@ -594,6 +653,7 @@
   /** Experimental Code - May be removed or changed any time without warning */
 
   onDestroy(() => {
+    contentRevision += 1;
     document.removeEventListener('ttu-action', handleAction, false);
     sectionNavigator = undefined;
     fontLoadAttempt += 1;
@@ -689,27 +749,11 @@
 
   currentSection$.pipe(takeUntil(destroy$)).subscribe(({ index, html }) => {
     const renderToken = ++displayedSectionRenderToken;
-
-    const nestAnimationFrame = (fn: () => void, count: number) => {
-      if (count === 0) {
-        fn();
-        return;
-      }
-      requestAnimationFrame(() => nestAnimationFrame(fn, count - 1));
-    };
-
-    // 2x for loading screen to render
-    nestAnimationFrame(() => {
-      if (renderToken !== displayedSectionRenderToken || sectionIndex$.getValue() !== index) {
-        return;
-      }
-
-      displayedSectionIndex = index;
-      currentSectionId = sections[index]?.id || '';
-      currentSectionSourceHref = sections[index]?.sourceHref || '';
-      displayedHtml = html;
-      displayedSectionMountKey = renderToken;
-    }, 2);
+    displayedSectionIndex = index;
+    currentSectionId = sections[index]?.id || '';
+    currentSectionSourceHref = sections[index]?.sourceHref || '';
+    displayedHtml = html;
+    displayedSectionMountKey = renderToken;
   });
 
   iffBrowser(() => fromEvent<WheelEvent>(document.body, 'wheel', { passive: true }))
@@ -770,7 +814,15 @@
         .pipe(
           filter(({ index }) => index === sectionIndex),
           take(1),
-          takeUntil(destroy$)
+          takeUntil(
+            merge(
+              destroy$,
+              sectionIndex$.pipe(
+                skip(1),
+                filter((index) => index !== sectionIndex)
+              )
+            )
+          )
         )
         .subscribe({
           next: ({ calculator: readyCalculator }) => {
@@ -924,15 +976,16 @@
   }
 
   function onHtmlLoad() {
-    if (skipFirstHtmlLoad) {
-      skipFirstHtmlLoad = false;
-      return;
-    }
-    if (!scrollEl || displayedSectionIndex < 0) return;
+    if (!scrollEl || !contentEl || !sectionContentEl || displayedSectionIndex < 0) return;
 
     const loadedSectionIndex = displayedSectionIndex;
+    if (loadedSectionIndex !== calculatorSectionIndex) {
+      // Measure the new section in its own coordinates, before resolving a destination.
+      scrollEl.scrollTo({ [verticalMode ? 'top' : 'left']: 0 });
+      virtualScrollPos$.next(0);
+    }
     const nextCalculator = new SectionCharacterStatsCalculator(
-      scrollEl,
+      sectionContentEl,
       sections.map((section) => section.characterCount),
       virtualScrollPos$,
       () => width,
@@ -944,6 +997,7 @@
     );
     calculator?.destroy();
     clearActiveTocTargetCache();
+    preparedCalculator = undefined;
     calculator = nextCalculator;
     calculatorSectionIndex = loadedSectionIndex;
     exploredCharCount = 0;
@@ -982,6 +1036,8 @@
     if (
       !calculatorInstance ||
       !scrollEl ||
+      !contentEl ||
+      !sectionContentEl ||
       sectionIndex < 0 ||
       calculatorInstance !== calculator ||
       sectionIndex !== calculatorSectionIndex ||
@@ -992,20 +1048,22 @@
       return;
 
     calculatorInstance.updateCurrentSection(sectionIndex);
+    preparedCalculator = calculatorInstance;
     dispatch('contentChange', {
-      contentEl: scrollEl,
+      contentEl: sectionContentEl,
       scope: 'section',
       sectionId: sections[sectionIndex].id
     });
   }
 
-  function onContentDisplayChange(
+  async function onContentDisplayChange(
     _calculator: SectionCharacterStatsCalculator,
     sectionIndex: number
   ) {
     if (
       sectionIndex < 0 ||
       _calculator !== calculator ||
+      _calculator !== preparedCalculator ||
       sectionIndex !== calculatorSectionIndex ||
       displayedSectionIndex !== sectionIndex ||
       sectionIndex$.getValue() !== sectionIndex
@@ -1025,22 +1083,52 @@
 
     if (scrollWhenReady) {
       scrollWhenReady = false;
-      bookmarkData.then((data) => {
-        if (!data || !bookmarkManager) return;
-        exploredCharCount = data.exploredCharCount || 0;
-        bookmarkManager.scrollToBookmark(data);
-      });
+      restoringPosition = true;
+      const revision = contentRevision;
+      try {
+        const data = await bookmarkData;
+        if (revision !== contentRevision) return;
+        if (data && bookmarkManager) {
+          exploredCharCount = data.exploredCharCount || 0;
+          await bookmarkManager.scrollToBookmark(data);
+        }
+      } catch (error) {
+        logger.error(`Failed to restore reading position: ${error}`);
+      } finally {
+        if (revision === contentRevision) restoringPosition = false;
+      }
+      if (revision !== contentRevision) return;
     } else {
       bookmarkData.then(updateBookmarkScreen);
     }
-    allowDisplay = true;
+    if (restoringPosition) return;
+    const renderToken = displayedSectionRenderToken;
+    const revision = contentRevision;
+    if (
+      revision === contentRevision &&
+      renderToken === displayedSectionRenderToken &&
+      displayedSectionIndex === sectionIndex$.getValue() &&
+      calculatorSectionIndex === displayedSectionIndex &&
+      !restoringPosition
+    ) {
+      allowDisplay = true;
+    }
   }
 
   function updateBookmarkScreen(data: BooksDbBookmarkData | undefined) {
     const bookmarkCharCount = data?.exploredCharCount;
-    if (!calculator || !bookmarkCharCount) return;
+    if (
+      !calculator ||
+      !data ||
+      bookmarkCharCount === undefined ||
+      !Number.isFinite(bookmarkCharCount)
+    )
+      return;
 
-    const result = calculator.checkBookmarkOnScreen(bookmarkCharCount);
+    const result = calculator.checkBookmarkOnScreen(
+      bookmarkCharCount,
+      concreteBookmarkManager?.getBookmarkScrollPosition(data)
+    );
 
     if (scrollEl && result.isBookmarkScreen) {
       const dimentionAdjustment = Number(
@@ -1069,7 +1157,7 @@
       setDefaultBookmarkPositions(0);
     }
 
-    if (result.isBookmarkScreen && data.exploredCharCount) {
+    if (result.isBookmarkScreen && data.exploredCharCount !== undefined) {
       if (result.node && !useExploredCharCount && !result.isFirstNode) {
         updateSectionData(createRange(result.node));
       } else if (result.isFirstNode) {
@@ -1127,7 +1215,7 @@
     }
 
     const currentScrollPos = virtualScrollPos$.getValue();
-    const viewportRect = scrollEl.getBoundingClientRect();
+    const viewportRect = getReaderViewportRect(scrollEl);
     let closestReachedTarget: PaginatedTocTargetCandidate | undefined;
     let closestUpcomingTarget: PaginatedTocTargetCandidate | undefined;
 
@@ -1380,82 +1468,117 @@
 </script>
 
 <div
-  bind:this={scrollEl}
-  style:color={fontColor}
-  style:font-size="{fontSize}px"
-  style:line-height={lineHeight}
-  style:padding-top={!verticalMode && firstDimensionMargin
-    ? `${firstDimensionMargin}px`
-    : undefined}
-  style:padding-bottom={!verticalMode && firstDimensionMargin
-    ? `${firstDimensionMargin}px`
-    : undefined}
-  style:padding-left={verticalMode && firstDimensionMargin
-    ? `${firstDimensionMargin}px`
-    : undefined}
-  style:padding-right={verticalMode && firstDimensionMargin
-    ? `${firstDimensionMargin}px`
-    : undefined}
-  style:max-width={width ? `${width}px` : undefined}
-  style:max-height={verticalMode && height ? `${height}px` : undefined}
-  style:--font-family-serif={getReaderFontFamilyCssValue(fontFamilyGroupOne)}
-  style:--font-family-sans-serif={getReaderFontFamilyCssValue(fontFamilyGroupTwo, 'Noto Sans JP')}
-  style:--book-content-hint-furigana-font-color={hintFuriganaFontColor}
-  style:--book-content-hint-furigana-shadow-color={hintFuriganaShadowColor}
-  style:--book-content-selection-color={selectionFontColor || undefined}
-  style:--book-content-selection-background-color={selectionBackgroundColor || undefined}
-  style:--book-content-child-width="{width}px"
-  style:--book-content-child-height="{height}px"
-  style:--book-content-child-column-width={!verticalMode && columnCount === 1 ? `${width}px` : ''}
-  style:--book-content-column-count={columnCount}
-  style:--book-content-image-max-width="{verticalMode
-    ? width
-    : (width + gap) / columnCount - gap}px"
-  style:--book-content-text-margin="{textMarginValue ?? 0}rem"
-  style:--book-content-text-intendation="{textIndentation ?? 0}rem"
-  style:font-feature-settings={fontFeatureSettings}
-  style:text-orientation={verticalTextOrientation}
-  class:book-content--avoid-page-break={avoidPageBreak}
-  class:book-content--writing-vertical-rl={verticalMode}
-  class:book-content--writing-horizontal-rl={!verticalMode}
-  class:book-content--hide-furigana={hideFurigana}
-  class:book-content--hide-spoiler-image={hideSpoilerImage}
-  class:book-content--furigana-style-hide={furiganaStyle === FuriganaStyle.Hide}
-  class:book-content--furigana-style-partial={furiganaStyle === FuriganaStyle.Partial}
-  class:book-content--furigana-style-toggle={furiganaStyle === FuriganaStyle.Toggle}
-  class:book-content--furigana-style-full={furiganaStyle === FuriganaStyle.Full}
-  class:ttu-apply-important={prioritizeReaderStyles}
-  class:ttu-apply-justification={enableTextJustification}
-  class:ttu-text-wrap-pretty={enableTextWrapPretty}
-  class:book-content--ignore-publisher-text-colors={ignorePublisherFontColors}
-  class="book-content m-auto"
-  use:swipe={{ timeframe: 500, minSwipeDistance: $swipeThreshold$, touchAction: 'pan-y' }}
-  on:pointerdown={onSwipePointerDown}
-  on:touchstart={onSwipeTouchStart}
-  on:mousedown={onSwipeMouseDown}
-  on:swipe={onSwipe}
+  class="book-content-window m-auto"
+  class:book-content-window--glide={paginationTransitionMode === PaginationTransitionMode.Glide}
+  class:book-content-window--vertical={verticalMode}
+  bind:this={windowEl}
+  style:--book-content-page-bleed="{pageBleed}px"
+  style:--book-content-window-background={backgroundColor}
+  style:view-transition-name="ttu-reader-page"
+  style:width="{width}px"
+  style:padding-top={verticalMode ? `${pageBleed}px` : undefined}
+  style:padding-bottom={verticalMode ? `${pageBleed}px` : undefined}
 >
   <div
-    class="book-content-container"
-    id={currentSectionId || null}
-    data-ttu-source-href={currentSectionSourceHref || null}
-    bind:this={contentEl}
+    bind:this={scrollEl}
+    data-ttu-viewport-inset-x={verticalMode ? 0 : pageBleed}
+    data-ttu-viewport-inset-y={verticalMode ? pageBleed : 0}
+    style:color={fontColor}
+    style:font-size="{fontSize}px"
+    style:line-height={lineHeight}
+    style:padding-top={!verticalMode && firstDimensionMargin
+      ? `${firstDimensionMargin}px`
+      : verticalMode && pageBleed
+        ? `${pageBleed}px`
+        : undefined}
+    style:padding-bottom={!verticalMode && firstDimensionMargin
+      ? `${firstDimensionMargin}px`
+      : verticalMode && pageBleed
+        ? `${pageBleed}px`
+        : undefined}
+    style:padding-left={verticalMode && firstDimensionMargin
+      ? `${firstDimensionMargin}px`
+      : !verticalMode && pageBleed
+        ? `${pageBleed}px`
+        : undefined}
+    style:padding-right={verticalMode && firstDimensionMargin
+      ? `${firstDimensionMargin}px`
+      : !verticalMode && pageBleed
+        ? `${pageBleed}px`
+        : undefined}
+    style:margin-left={!verticalMode && pageBleed ? `-${pageBleed}px` : undefined}
+    style:margin-right={!verticalMode && pageBleed ? `-${pageBleed}px` : undefined}
+    style:margin-top={verticalMode && pageBleed ? `-${pageBleed}px` : undefined}
+    style:margin-bottom={verticalMode && pageBleed ? `-${pageBleed}px` : undefined}
+    style:max-width={width ? `${width + (verticalMode ? 0 : pageBleed * 2)}px` : undefined}
+    style:max-height={verticalMode && height ? `${height + pageBleed * 2}px` : undefined}
+    style:--book-content-page-bleed="{pageBleed}px"
+    style:--book-content-page-bleed-x="{verticalMode ? 0 : pageBleed}px"
+    style:--font-family-serif={getReaderFontFamilyCssValue(fontFamilyGroupOne)}
+    style:--font-family-sans-serif={getReaderFontFamilyCssValue(fontFamilyGroupTwo, 'Noto Sans JP')}
+    style:--book-content-hint-furigana-font-color={hintFuriganaFontColor}
+    style:--book-content-hint-furigana-shadow-color={hintFuriganaShadowColor}
+    style:--book-content-selection-color={selectionFontColor || undefined}
+    style:--book-content-selection-background-color={selectionBackgroundColor || undefined}
+    style:--book-content-child-width="{width}px"
+    style:--book-content-child-height="{height}px"
+    style:--book-content-child-column-width={!verticalMode && columnCount === 1 ? `${width}px` : ''}
+    style:--book-content-column-count={columnCount}
+    style:--book-content-image-max-width="{verticalMode
+      ? width
+      : (width + gap) / columnCount - gap}px"
+    style:--book-content-text-margin="{textMarginValue ?? 0}rem"
+    style:--book-content-text-intendation="{textIndentation ?? 0}rem"
+    style:font-feature-settings={fontFeatureSettings}
+    style:text-orientation={verticalTextOrientation}
+    class:book-content--avoid-page-break={avoidPageBreak}
+    class:book-content--scroll-window={pageBleed > 0}
+    class:book-content--writing-vertical-rl={verticalMode}
+    class:book-content--writing-horizontal-rl={!verticalMode}
+    class:book-content--hide-furigana={hideFurigana}
+    class:book-content--hide-spoiler-image={hideSpoilerImage}
+    class:book-content--furigana-style-hide={furiganaStyle === FuriganaStyle.Hide}
+    class:book-content--furigana-style-partial={furiganaStyle === FuriganaStyle.Partial}
+    class:book-content--furigana-style-toggle={furiganaStyle === FuriganaStyle.Toggle}
+    class:book-content--furigana-style-full={furiganaStyle === FuriganaStyle.Full}
+    class:ttu-apply-important={prioritizeReaderStyles}
+    class:ttu-apply-justification={enableTextJustification}
+    class:ttu-text-wrap-pretty={enableTextWrapPretty}
+    class:book-content--ignore-publisher-text-colors={ignorePublisherFontColors}
+    class="book-content m-auto"
+    use:swipe={{ timeframe: 500, minSwipeDistance: $swipeThreshold$, touchAction: 'pan-y' }}
+    on:pointerdown={onSwipePointerDown}
+    on:touchstart={onSwipeTouchStart}
+    on:mousedown={onSwipeMouseDown}
+    on:swipe={onSwipe}
   >
-    {#key displayedSectionMountKey}
-      <HtmlRenderer html={displayedHtml} on:load={onHtmlLoad} />
-    {/key}
+    <div class="book-content-motion" bind:this={motionEl}>
+      <div class="book-content-container" bind:this={contentEl}>
+        <div
+          class="book-section-text"
+          id={currentSectionId || null}
+          data-ttu-source-href={currentSectionSourceHref || null}
+          bind:this={sectionContentEl}
+        >
+          {#key displayedSectionMountKey}
+            <HtmlRenderer html={displayedHtml} on:load={onHtmlLoad} />
+          {/key}
+        </div>
+        {#if followingSection && displayedSectionIndex >= 0}
+          <SectionContinuation
+            {nextSectionTitle}
+            {verticalMode}
+            on:continue={() => concretePageManager?.nextSection()}
+          />
+        {/if}
+      </div>
+    </div>
+    <div class="book-content-tail-spacer" bind:this={tailSpacerEl} aria-hidden="true"></div>
   </div>
-  <div class="book-content-tail-spacer" bind:this={tailSpacerEl} aria-hidden="true"></div>
 </div>
 
 {#if !allowDisplay}
-  <div
-    class="reader-loading-screen fixed inset-0 flex h-full w-full items-center justify-center text-7xl"
-    style:color={fontColor}
-    style:background-color={backgroundColor}
-  >
-    <Fa class="reader-loading-icon" icon={faSpinner} spin />
-  </div>
+  <ReaderLoadingScreen {fontColor} {backgroundColor} />
 {/if}
 
 {#if isBookmarkScreen}
@@ -1478,18 +1601,18 @@
 
   @mixin ruby-edge-clearance($property) {
     :global(
-      .book-content-container
+      .book-section-text
         > *:not(.ttu-book-html-wrapper)
         > *:has(ruby):has(rt):not(:has(> :is(p, div, section, article, blockquote, ul, ol)))
     ),
     :global(
-      .book-content-container
+      .book-section-text
         > div.ttu-book-html-wrapper
         > div.ttu-book-body-wrapper
         > *:has(ruby):has(rt):not(:has(> :is(p, div, section, article, blockquote, ul, ol)))
     ),
     :global(
-      .book-content-container
+      .book-section-text
         > div.ttu-book-html-wrapper
         > div.ttu-book-body-wrapper
         > *
@@ -1501,7 +1624,77 @@
 
   .book-content {
     overflow: hidden;
-    width: var(--book-content-child-width, 95vh);
+    position: relative;
+    width: calc(var(--book-content-child-width, 95vh) + var(--book-content-page-bleed-x, 0px) * 2);
+  }
+
+  .book-content-window {
+    position: relative;
+
+    &.book-content-window--glide {
+      // Paint only the small edge bands instead of masking the entire text layer.
+      &::before,
+      &::after {
+        content: '';
+        position: absolute;
+        pointer-events: none;
+        z-index: 1;
+        top: 0;
+        bottom: 0;
+        width: var(--book-content-page-bleed, 0px);
+      }
+
+      &::before {
+        left: calc(-1 * var(--book-content-page-bleed, 0px));
+        background: linear-gradient(
+          to right,
+          var(--book-content-window-background, var(--background-color)),
+          transparent
+        );
+      }
+
+      &::after {
+        right: calc(-1 * var(--book-content-page-bleed, 0px));
+        background: linear-gradient(
+          to left,
+          var(--book-content-window-background, var(--background-color)),
+          transparent
+        );
+      }
+
+      &.book-content-window--vertical {
+        &::before,
+        &::after {
+          left: 0;
+          right: 0;
+          width: auto;
+          height: var(--book-content-page-bleed, 0px);
+        }
+
+        &::before {
+          bottom: auto;
+          background: linear-gradient(
+            to bottom,
+            var(--book-content-window-background, var(--background-color)),
+            transparent
+          );
+        }
+
+        &::after {
+          top: auto;
+          background: linear-gradient(
+            to top,
+            var(--book-content-window-background, var(--background-color)),
+            transparent
+          );
+        }
+      }
+    }
+  }
+
+  .book-content-motion {
+    position: relative;
+    width: 100%;
   }
 
   .book-content-container {
@@ -1525,6 +1718,12 @@
     pointer-events: none;
     width: 0;
     height: 0;
+  }
+
+  .book-content--scroll-window .book-content-tail-spacer {
+    position: absolute;
+    top: 0;
+    left: 0;
   }
 
   .book-content {
@@ -1558,5 +1757,112 @@
 
   .book-content--writing-horizontal-rl {
     @include ruby-edge-clearance('padding-top');
+  }
+
+  :global(::view-transition-old(root)),
+  :global(::view-transition-new(root)) {
+    animation: none;
+  }
+
+  :global(::view-transition-group(ttu-reader-page)) {
+    animation-duration: 180ms;
+  }
+
+  :global(::view-transition-old(ttu-reader-page)),
+  :global(::view-transition-new(ttu-reader-page)) {
+    animation-duration: 180ms;
+    animation-timing-function: ease-in-out;
+  }
+
+  :global(
+    html:active-view-transition-type(ttu-reader-unfurl)::view-transition-group(ttu-reader-page)
+  ) {
+    animation: none;
+  }
+
+  :global(
+    html:active-view-transition-type(ttu-reader-unfurl)::view-transition-old(ttu-reader-page)
+  ),
+  :global(
+    html:active-view-transition-type(ttu-reader-unfurl)::view-transition-new(ttu-reader-page)
+  ) {
+    --unfurl-x: 12px;
+    --unfurl-y: 0px;
+    --unfurl-scale-x: 0.985;
+    --unfurl-scale-y: 1;
+    transform-origin: left center;
+    animation-fill-mode: both;
+  }
+
+  :global(
+    html:active-view-transition-type(ttu-reader-backward)::view-transition-old(ttu-reader-page)
+  ),
+  :global(
+    html:active-view-transition-type(ttu-reader-backward)::view-transition-new(ttu-reader-page)
+  ) {
+    --unfurl-x: -12px;
+  }
+
+  :global(
+    html:active-view-transition-type(ttu-reader-vertical)::view-transition-old(ttu-reader-page)
+  ),
+  :global(
+    html:active-view-transition-type(ttu-reader-vertical)::view-transition-new(ttu-reader-page)
+  ) {
+    --unfurl-x: 0px;
+    --unfurl-y: 12px;
+    --unfurl-scale-x: 1;
+    --unfurl-scale-y: 0.985;
+    transform-origin: center top;
+  }
+
+  :global(
+    html:active-view-transition-type(ttu-reader-vertical):active-view-transition-type(
+        ttu-reader-backward
+      )::view-transition-old(ttu-reader-page)
+  ),
+  :global(
+    html:active-view-transition-type(ttu-reader-vertical):active-view-transition-type(
+        ttu-reader-backward
+      )::view-transition-new(ttu-reader-page)
+  ) {
+    --unfurl-y: -12px;
+  }
+
+  :global(
+    html:active-view-transition-type(ttu-reader-unfurl)::view-transition-old(ttu-reader-page)
+  ) {
+    animation-name: ttu-reader-tuck;
+    animation-duration: 130ms;
+    animation-timing-function: cubic-bezier(0.4, 0, 1, 1);
+  }
+
+  :global(
+    html:active-view-transition-type(ttu-reader-unfurl)::view-transition-new(ttu-reader-page)
+  ) {
+    animation-name: ttu-reader-unfurl;
+    animation-duration: 250ms;
+    animation-delay: 130ms;
+    animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  @keyframes -global-ttu-reader-tuck {
+    to {
+      opacity: 0;
+      transform: translate(calc(-1 * var(--unfurl-x)), calc(-1 * var(--unfurl-y)))
+        scale(var(--unfurl-scale-x), var(--unfurl-scale-y));
+    }
+  }
+
+  @keyframes -global-ttu-reader-unfurl {
+    from {
+      opacity: 0;
+      transform: translate(var(--unfurl-x), var(--unfurl-y))
+        scale(var(--unfurl-scale-x), var(--unfurl-scale-y));
+    }
+    to {
+      opacity: 1;
+      transform: translate(0, 0) scale(1, 1);
+    }
   }
 </style>

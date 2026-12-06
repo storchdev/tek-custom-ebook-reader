@@ -1,6 +1,8 @@
 <script lang="ts">
   import {
     auditTime,
+    combineLatest,
+    startWith,
     debounceTime,
     EMPTY,
     filter,
@@ -12,7 +14,6 @@
     share,
     shareReplay,
     skip,
-    startWith,
     Subject,
     switchMap,
     take,
@@ -21,14 +22,31 @@
     tap,
     timer
   } from 'rxjs';
-  import { quintInOut } from 'svelte/easing';
+  import { cubicOut, quintInOut } from 'svelte/easing';
   import { fly } from 'svelte/transition';
   import { browser } from '$app/environment';
   import { HighlightStyle } from '$lib/data/highlight-style';
+  import {
+    getReaderScrollPosition,
+    getReaderViewportRect,
+    observeReaderViewport
+  } from '$lib/functions/reader-viewport';
+  import { transitionReaderNavigation } from '$lib/functions/reader-navigation-transition';
   import { page } from '$app/stores';
   import { goto } from '$app/navigation';
-  import { faCloudBolt, faPause, faPlay, faSpinner } from '@fortawesome/free-solid-svg-icons';
+  import {
+    faBookOpen,
+    faChevronDown,
+    faCloudBolt,
+    faFlag,
+    faHourglassHalf,
+    faPause,
+    faPlay,
+    faRotate,
+    type IconDefinition
+  } from '@fortawesome/free-solid-svg-icons';
   import BookReader from '$lib/components/book-reader/book-reader.svelte';
+  import ReaderFooter from '$lib/components/book-reader/reader-footer.svelte';
   import type {
     AutoScroller,
     BookmarkManager,
@@ -99,7 +117,8 @@
     enableVerticalFontKerning$,
     enableFontVPAL$,
     verticalTextOrientation$,
-    showCharacterCounter$
+    showCharacterCounter$,
+    readerControlsHidden$
   } from '$lib/data/store';
   import BookCompletionConfetti from '$lib/components/book-reader/book-completion-confetti/book-completion-confetti.svelte';
   import AnnotationSelectionToolbar from '$lib/components/book-reader/book-annotations/annotation-selection-toolbar.svelte';
@@ -118,6 +137,7 @@
   import BookSearchPanel from '$lib/components/book-reader/book-search/book-search-panel.svelte';
   import BookReaderHeader from '$lib/components/book-reader/book-reader-header.svelte';
   import LoadingDialog from '$lib/components/loading-dialog.svelte';
+  import ReaderLoadingScreen from '$lib/components/book-reader/reader-loading-screen.svelte';
   import {
     readerImageGalleryPictures$,
     toggleImageGalleryPictureSpoiler$,
@@ -133,16 +153,18 @@
   import {
     flattenBookTocEntries,
     getChapterData,
+    getCurrentChapterLabel,
     nextChapter$,
     sectionList$,
     sectionProgress$,
     setActiveTocItem,
     tocIsOpen$,
-    tocTargets$,
-    type SectionWithProgress
+    tocTargets$
   } from '$lib/components/book-reader/book-toc/book-toc';
   import BookToc from '$lib/components/book-reader/book-toc/book-toc.svelte';
   import ConfirmDialog from '$lib/components/confirm-dialog.svelte';
+  import RestartBookDialog from '$lib/components/book-reader/restart-book-dialog.svelte';
+  import { createRestartBookmark } from '$lib/data/database/books-db/reading-state';
   import NumberDialog from '$lib/components/number-dialog.svelte';
   import { mergeEntries } from '$lib/components/merged-header-icon/merged-entries';
   import { preFilteredTitlesForStatistics$ } from '$lib/components/statistics/statistics-types';
@@ -156,6 +178,8 @@
   import { dialogManager } from '$lib/data/dialog-manager';
   import { pagePath } from '$lib/data/env';
   import { DB_VERSION, PAGE_CHANGE, SKIPKEYLISTENER, SYNCED } from '$lib/data/events';
+  import { soundDesign } from '$lib/data/sound-design';
+  import { createReaderPanelSound } from '$lib/functions/reader-panel-sound';
   import { fullscreenManager } from '$lib/data/fullscreen-manager';
   import { logger } from '$lib/data/logger';
   import { MergeMode } from '$lib/data/merge-mode';
@@ -211,8 +235,8 @@
   } from '$lib/functions/range-util';
 
   let showSpinner = true;
-  let showHeader = false;
-  let readerHeaderHotzoneEl: HTMLButtonElement | undefined;
+  $: headerVisible = !$readerControlsHidden$;
+  let readerControlsToggleEl: HTMLButtonElement | undefined;
   let isBookmarkScreen = false;
   let showFooter = true;
   let exploredCharCount = 0;
@@ -238,6 +262,16 @@
   let annotationsBookId: number | undefined;
   let showAnnotationsPanel = false;
   let showSearchPanel = false;
+  const panelSound = createReaderPanelSound((cue) => soundDesign.play(cue));
+  $: panelSound.update(
+    showAnnotationsPanel
+      ? 'annotations'
+      : showSearchPanel && $bookData$ && $rawBookData$
+        ? 'search'
+        : $tocIsOpen$ && $sectionData$
+          ? 'contents'
+          : undefined
+  );
   let bookSearchQuery = '';
   let bookSearchQueryBookId = '';
   let activeAnnotationId = '';
@@ -265,7 +299,7 @@
       }
     | undefined;
   let lookupPointerDown:
-    | { x: number; y: number; pointerType: string; headerShown: boolean; hadSelection: boolean }
+    | { x: number; y: number; pointerType: string; hadSelection: boolean }
     | undefined;
   let lookupRequestId = 0;
   let lookupAbort: AbortController | undefined;
@@ -288,18 +322,13 @@
   let frozenPosition = -1;
   let skipFirstFreezeChange = false;
   let bookCompleted = false;
+  let readingStateChanging = false;
+  let readerDestroyed = false;
   let confettiWidthModifier = 36;
   let confettiMaxRuns = 0;
   let showReaderImageGallery = false;
   let dismissDialogs = true;
   let syncedResolver: () => void;
-
-  type ChapterTick = {
-    key: string;
-    label: string;
-    position: number;
-    startCharacter: number;
-  };
 
   const syncedPromise = new Promise<void>((resolver) => {
     syncedResolver = resolver;
@@ -416,6 +445,17 @@
     share()
   );
 
+  const isBookFinished$ = combineLatest([
+    rawBookData$,
+    database.statisticsChanged$.pipe(startWith(undefined))
+  ]).pipe(
+    switchMap(async ([book]) =>
+      book ? !!(await database.getStatisticForCompletedBook(book.title)) : false
+    ),
+    startWith(false),
+    shareReplay({ refCount: true, bufferSize: 1 })
+  );
+
   $: readerBookSections = $rawBookData$?.sections ?? emptyBookSections;
   $: bookSearchBookId = browser ? $page.url.searchParams.get('id') || '' : '';
   $: bookSearchCacheKey = $rawBookData$
@@ -483,19 +523,17 @@
     shareReplay({ refCount: true, bufferSize: 1 })
   );
 
-  const resize$ = iffBrowser(() =>
-    visualViewport ? fromEvent(visualViewport, 'resize') : of()
-  ).pipe(share());
+  const readerViewport$ = iffBrowser(() => observeReaderViewport(window)).pipe(
+    shareReplay({ bufferSize: 1, refCount: true })
+  );
 
-  const containerViewportWidth$ = resize$.pipe(
-    startWith(0),
-    map(() => visualViewport?.width || 0),
+  const containerViewportWidth$ = readerViewport$.pipe(
+    map(({ width }) => width),
     takeWhenBrowser()
   );
 
-  const containerViewportHeight$ = resize$.pipe(
-    startWith(0),
-    map(() => visualViewport?.height || 0),
+  const containerViewportHeight$ = readerViewport$.pipe(
+    map(({ height }) => height),
     takeWhenBrowser()
   );
 
@@ -666,36 +704,15 @@
       ? limitToRange(convertRemToPixels(window, 0.5), window.innerWidth, $firstDimensionMargin$)
       : ($firstDimensionMargin$ ?? 0);
 
-  $: tapButtonHeight = `calc(100% - ${showHeader ? 5 : 4}rem)`;
+  $: tapButtonHeight = `calc(100% - ${headerVisible ? 5 : 4}rem)`;
 
-  $: tapButtonTop = `${showHeader ? 3 : 2}rem`;
-
-  $: readerFooterClearance = 12;
-
-  $: readerProgressPercent = bookCharCount
-    ? limitToRange(0, 100, (exploredCharCount / bookCharCount) * 100)
-    : 0;
-
-  $: readerProgressText = `${readerProgressPercent.toFixed(2)}%`;
-
-  $: readerProgressCounterText = `${formatCharacterCount(
-    exploredCharCount
-  )} / ${formatCharacterCount(bookCharCount)}`;
-
-  $: readerProgressSummaryText = [
-    $showCharacterCounter$ ? readerProgressCounterText : '',
-    readerProgressText
-  ]
-    .filter(Boolean)
-    .join(' ');
+  $: tapButtonTop = `${headerVisible ? 3 : 2}rem`;
 
   $: footerChapterLabel = getCurrentChapterLabel(
     $sectionData$,
     exploredCharCount,
     $rawBookData$?.title ?? ''
   );
-
-  $: footerChapterTicks = getChapterTicks($sectionData$, bookCharCount);
 
   $: readerChromeStyle = getReaderChromeStyle({
     fontSize: $fontSize$,
@@ -767,6 +784,7 @@
   }
 
   onDestroy(() => {
+    readerDestroyed = true;
     if (browser) {
       document.documentElement.classList.remove('ttu-highlight-marker');
       document.removeEventListener('ttu-action', handleAction, false);
@@ -864,14 +882,13 @@
   }
 
   async function completeBook() {
-    if (!$rawBookData$) {
+    if (!$rawBookData$ || readingStateChanging || blockDataUpdates) {
       return;
     }
 
     const wasAutoscrollerEnabled = autoScroller?.wasAutoScrollerEnabled$.getValue();
     const wasTrackerPausedBefore = $statisticsEnabled$ ? $isTrackerPaused$ : true;
 
-    showHeader = false;
     autoScroller?.off();
 
     if ($statisticsEnabled$) {
@@ -911,7 +928,7 @@
       return;
     }
 
-    await openActionBackdrop('Completing book');
+    await openActionBackdrop('Completing book', faFlag);
 
     try {
       if (diffToComplete) {
@@ -1011,6 +1028,7 @@
             bookCompleted = false;
           });
       }
+      soundDesign.play('complete');
     } catch ({ message }: any) {
       dialogManager.dialogs$.next([
         {
@@ -1024,89 +1042,77 @@
     }
   }
 
-  function getCurrentChapterLabel(
-    sectionData: SectionWithProgress[],
-    characterPosition: number,
-    fallback = ''
-  ) {
-    if (!sectionData?.length) {
-      return fallback;
-    }
+  async function reopenBook(restart = false) {
+    const book = $rawBookData$;
+    if (!book || readingStateChanging || blockDataUpdates || (restart && !bookmarkManager)) return;
+    readingStateChanging = true;
+    const wasAutoscrollerEnabled = autoScroller?.wasAutoScrollerEnabled$.getValue();
+    const wasPaused = $isTrackerPaused$;
+    const wasManuallyPaused = wasTrackerPaused;
+    let updatesBlocked = false;
+    let restarted = false;
+    autoScroller?.off();
+    wasTrackerPaused = true;
+    isTrackerPaused$.next(true);
 
-    const [mainChapters, chapterIndex] = getChapterData(sectionData);
-    const chaptersByCharacter = [...mainChapters]
-      .filter((chapter) => typeof chapter.startCharacter === 'number')
-      .sort((a, b) => (a.startCharacter as number) - (b.startCharacter as number));
-    let chapterByCharacter: SectionWithProgress | undefined;
-
-    for (const chapter of chaptersByCharacter) {
-      if ((chapter.startCharacter as number) > characterPosition) {
-        break;
-      }
-
-      chapterByCharacter = chapter;
-    }
-
-    return chapterByCharacter?.label || mainChapters[chapterIndex]?.label || fallback;
-  }
-
-  function getChapterTicks(sectionData: SectionWithProgress[], totalCharacters: number) {
-    if (!sectionData?.length || !totalCharacters) {
-      return [] as ChapterTick[];
-    }
-
-    const [mainChapters] = getChapterData(sectionData);
-
-    return mainChapters.flatMap((chapter) => {
-      const startCharacter = chapter.startCharacter;
-
-      if (
-        typeof startCharacter !== 'number' ||
-        startCharacter <= 0 ||
-        startCharacter >= totalCharacters
-      ) {
-        return [];
-      }
-
-      return [
-        {
-          key: chapter.reference,
-          label: chapter.label || '',
-          position: limitToRange(0, 100, (startCharacter / totalCharacters) * 100),
-          startCharacter
-        }
-      ];
-    });
-  }
-
-  function goToChapterTick(tick: ChapterTick) {
-    if (tick.startCharacter !== exploredCharCount) {
-      pauseTracker(true);
-    }
-
-    nextChapter$.next(tick.key);
-  }
-
-  function copyCurrentProgress(currentProgress: string) {
     try {
-      navigator.clipboard.writeText(currentProgress);
+      if (restart) {
+        const confirmed = await new Promise<boolean>((resolver) => {
+          dialogManager.dialogs$.next([
+            { component: RestartBookDialog, props: { resolver }, nativeModal: true }
+          ]);
+        });
+        if (!confirmed || readerDestroyed || getBookIdSync() !== book.id) return;
+      }
+
+      if (readerDestroyed || getBookIdSync() !== book.id || blockDataUpdates) return;
+      blockDataUpdates = true;
+      updatesBlocked = true;
+      skipKeyDownListener$.next(true);
+      await tick();
+      const flushed = await trackerElm?.flushUpdates(true);
+      if (flushed?.[0]) throw new Error('Unable to save pending reading statistics');
+      if (readerDestroyed || getBookIdSync() !== book.id) return;
+      const firstPage = restart ? createRestartBookmark(book.id) : undefined;
+      const changed = await database.markBookUnfinished(book.title, firstPage);
+      if (readerDestroyed || getBookIdSync() !== book.id) return;
+      trackerElm?.clearCompletedBook(changed, restart ? 0 : undefined);
+      bookCompleted = false;
+      if (firstPage && bookmarkManager) {
+        frozenPosition = -1;
+        customReadingPointRange = undefined;
+        lastSelectedRange = undefined;
+        clearRange(window);
+        await bookmarkManager.scrollToBookmark(firstPage, 0);
+        exploredCharCount = 0;
+        bookmarkData = Promise.resolve(firstPage);
+        restarted = true;
+        await tick();
+        scheduleReplication(StorageDataType.PROGRESS);
+      }
+      if (changed.length || flushed?.[1]) scheduleReplication(StorageDataType.STATISTICS);
     } catch (error: any) {
-      logger.error(`Error writing Progress to Clipboard: ${error.message}`);
+      if (readerDestroyed || getBookIdSync() !== book.id) return;
+      dialogManager.dialogs$.next([
+        {
+          component: MessageDialog,
+          props: { title: 'Unable to update book', message: error.message }
+        }
+      ]);
+    } finally {
+      readingStateChanging = false;
+      if (updatesBlocked) {
+        blockDataUpdates = false;
+        if (!readerDestroyed) skipKeyDownListener$.next(false);
+      }
+      // A confirmation may settle after leaving the reader; never resume another book's tracker.
+      if (!readerDestroyed && getBookIdSync() === book.id) {
+        wasTrackerPaused = wasManuallyPaused;
+        isTrackerPaused$.next(wasPaused);
+        if (!restarted && wasAutoscrollerEnabled) autoScroller?.toggle();
+        if (dataToReplicate.length) executeReplicate$.next();
+      }
     }
-  }
-
-  function copyFooterProgress(currentProgress: string, currentTarget: EventTarget | null) {
-    copyCurrentProgress(currentProgress);
-
-    if (!(currentTarget instanceof HTMLElement)) {
-      return;
-    }
-
-    pulseElement(currentTarget.closest<HTMLElement>('.reader-progress-card'), 'add', 0.5, 500);
-  }
-
-  function formatCharacterCount(characterCount: number) {
-    return Math.max(0, Math.floor(characterCount || 0)).toLocaleString();
   }
 
   function freezeTrackerPosition() {
@@ -1425,7 +1431,6 @@
       x: event.clientX,
       y: event.clientY,
       pointerType: event.pointerType,
-      headerShown: showHeader,
       hadSelection: !!window.getSelection()?.toString()
     };
 
@@ -1479,9 +1484,7 @@
       !!down &&
       (mode === DictionaryLookupMode.ALWAYS || down.pointerType !== 'mouse') &&
       Math.hypot(event.clientX - down.x, event.clientY - down.y) < 10 &&
-      !down.headerShown &&
       !down.hadSelection &&
-      !showHeader &&
       !isSelectingCustomReadingPoint &&
       !window.getSelection()?.toString() &&
       isReaderSelectionTarget(target) &&
@@ -1693,6 +1696,7 @@
 
     await database.putAnnotation(annotation);
     scheduleReplication(StorageDataType.ANNOTATIONS);
+    soundDesign.play(annotation.comment.trim() ? 'save' : 'toggle');
 
     annotations = [...annotations, annotation];
     activeAnnotationId = annotation.id;
@@ -1712,6 +1716,7 @@
   async function deleteAnnotation(annotation: BooksDbAnnotation) {
     await database.deleteAnnotation(annotation.id);
     scheduleReplication(StorageDataType.ANNOTATIONS);
+    soundDesign.play('remove');
 
     annotations = annotations.filter((item) => item.id !== annotation.id);
 
@@ -1748,6 +1753,7 @@
 
     await database.putAnnotation(updatedAnnotation);
     scheduleReplication(StorageDataType.ANNOTATIONS);
+    soundDesign.play('save');
 
     annotations = annotations.map((annotation) =>
       annotation.id === updatedAnnotation.id ? updatedAnnotation : annotation
@@ -1757,9 +1763,12 @@
     }
   }
 
+  let annotationNavigationToken = 0;
+
   async function jumpToAnnotation(annotation: BooksDbAnnotation) {
+    panelSound.navigate('annotations');
+    const navigationToken = ++annotationNavigationToken;
     closeAnnotationsPanel();
-    showHeader = false;
     activeAnnotationId = '';
     annotationPopoverResetKey += 1;
     await tick();
@@ -1768,34 +1777,46 @@
       pauseTracker(true);
     }
 
-    const sectionLoaded = annotation.anchor.sectionId
-      ? await sectionNavigator?.jumpToSectionTarget(annotation.anchor.sectionId, true)
-      : false;
+    const navigate = async () => {
+      // An annotation already on the mounted section needs no trip via its beginning.
+      const sectionLoaded =
+        getRenderedAnnotationElements(annotation.id).length > 0 ||
+        (annotation.anchor.sectionId
+          ? await sectionNavigator?.jumpToSectionTarget(annotation.anchor.sectionId, true)
+          : false);
+      if (navigationToken !== annotationNavigationToken) return;
 
-    if (!sectionLoaded && bookmarkManager) {
-      bookmarkManager.scrollToBookmark(
-        {
-          dataId: annotation.dataId,
-          exploredCharCount: annotation.exploredCharCount,
-          progress: annotation.progress,
-          lastBookmarkModified: annotation.updatedAt
-        },
-        customReadingPointScrollOffset
-      );
-    } else if (!sectionLoaded) {
-      nextChapter$.next(annotation.anchor.sectionId);
-    }
+      if (!sectionLoaded && bookmarkManager) {
+        await bookmarkManager.scrollToBookmark(
+          {
+            dataId: annotation.dataId,
+            exploredCharCount: annotation.exploredCharCount,
+            progress: annotation.progress,
+            lastBookmarkModified: annotation.updatedAt
+          },
+          customReadingPointScrollOffset
+        );
+      } else if (!sectionLoaded) {
+        nextChapter$.next(annotation.anchor.sectionId);
+      }
 
-    await scrollToRenderedAnnotation(annotation.id);
+      await scrollToRenderedAnnotation(annotation.id, navigationToken);
+    };
+
+    if (isPaginated) await transitionReaderNavigation(navigate);
+    else await navigate();
   }
 
-  async function scrollToRenderedAnnotation(annotationId: string) {
+  async function scrollToRenderedAnnotation(annotationId: string, navigationToken: number) {
     for (let attempt = 0; attempt < 18; attempt += 1) {
+      if (navigationToken !== annotationNavigationToken) return false;
       if (attempt) {
         await waitForAnnotationRenderAttempt();
       } else {
         await tick();
       }
+
+      if (navigationToken !== annotationNavigationToken) return false;
 
       const annotationElements = getRenderedAnnotationElements(annotationId);
       const annotationElement = getAnnotationNavigationElement(annotationElements);
@@ -1855,20 +1876,22 @@
       return;
     }
 
-    const readerRect = readerElement.getBoundingClientRect();
+    const readerRect = getReaderViewportRect(readerElement);
     const annotationRect = getPaginatedAnnotationTargetRect(annotationElements);
 
     if (!annotationRect) {
       return;
     }
 
-    const scrollProperty = $verticalMode$ ? 'scrollTop' : 'scrollLeft';
     const offset = $verticalMode$
       ? annotationRect.top - readerRect.top
       : annotationRect.left - readerRect.left;
-    const targetScroll = Math.max(0, readerElement[scrollProperty] + offset);
+    const targetScroll = Math.max(
+      0,
+      getReaderScrollPosition(readerElement, $verticalMode$) + offset
+    );
 
-    pageManager.scrollToColumn(targetScroll, false);
+    pageManager.scrollToColumn(targetScroll, false, { animate: false });
   }
 
   function getPaginatedAnnotationTargetRect(annotationElements: HTMLElement[]) {
@@ -1901,13 +1924,14 @@
   ) {
     const annotationElements = getRenderedAnnotationElements(annotationId);
 
-    annotationElements.forEach((element) =>
-      element.classList.add('book-annotation-highlight--active')
-    );
+    annotationElements.forEach((element) => {
+      element.style.setProperty('--book-annotation-arrival-duration', `${duration}ms`);
+      element.classList.add('book-annotation-highlight--arrival');
+    });
 
     window.setTimeout(() => {
       annotationElements.forEach((element) =>
-        element.classList.remove('book-annotation-highlight--active')
+        element.classList.remove('book-annotation-highlight--arrival')
       );
     }, duration);
   }
@@ -1929,21 +1953,17 @@
   }
 
   function jumpToSearchTarget(navigation: ReaderTargetNavigation) {
+    panelSound.navigate('search');
     closeSearchPanel();
-    showHeader = false;
     pauseTracker(true);
     readerTargetNavigation$.next(navigation);
   }
 
-  async function bookmarkPage({ hideHeader = true }: { hideHeader?: boolean } = {}) {
+  async function bookmarkPage(audible = true) {
     const bookId = getBookIdSync();
-    if (!bookId || !bookmarkManager) return;
+    if (!bookId || !bookmarkManager || readingStateChanging) return;
 
     let data: BooksDbBookmarkData;
-
-    if (hideHeader) {
-      showHeader = false;
-    }
 
     if (isPaginated) {
       const userSelectedRange = $selectionToBookmarkEnabled$
@@ -1964,6 +1984,8 @@
 
     await database.putBookmark(data);
 
+    if (audible) soundDesign.play('save');
+
     bookmarkData = Promise.resolve(data);
 
     scheduleReplication(StorageDataType.PROGRESS);
@@ -1981,8 +2003,6 @@
   }
 
   function onFullscreenClick() {
-    showHeader = false;
-
     if (!fullscreenManager.fullscreenElement) {
       fullscreenManager.requestFullscreen(document.documentElement);
       return;
@@ -2041,7 +2061,7 @@
     if (!isSilent) {
       skipKeyDownListener$.next(true);
       logger.clearHistory();
-      await openActionBackdrop('Syncing reader data');
+      await openActionBackdrop('Syncing reader data', faRotate);
     }
 
     const currentHandlerStorageSource = $rawBookData$.storageSource || $syncTarget$;
@@ -2134,11 +2154,11 @@
     }
   }
 
-  async function openActionBackdrop(label = 'Working') {
+  async function openActionBackdrop(label = 'Working', icon: IconDefinition = faHourglassHalf) {
     dialogManager.dialogs$.next([
       {
         component: LoadingDialog,
-        props: { label },
+        props: { label, icon },
         disableCloseOnClick: true
       }
     ]);
@@ -2162,30 +2182,6 @@
       requestAnimationFrame(settle);
       setTimeout(settle, 80);
     });
-  }
-
-  function closeHeaderOnPointerDownOutside(node: HTMLElement) {
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target;
-
-      const isInsideHeaderArea =
-        target instanceof Node &&
-        (node.contains(target) || !!readerHeaderHotzoneEl?.contains(target));
-
-      if (event.defaultPrevented || isInsideHeaderArea) {
-        return;
-      }
-
-      showHeader = false;
-    };
-
-    document.addEventListener('pointerdown', onPointerDown, true);
-
-    return {
-      destroy() {
-        document.removeEventListener('pointerdown', onPointerDown, true);
-      }
-    };
   }
 
   async function leaveReader(routeId: string, deleteLastItem = true) {
@@ -2224,14 +2220,14 @@
         await tick();
       }
 
-      await openActionBackdrop('Opening page');
+      await openActionBackdrop('Opening page', faBookOpen);
 
       if (deleteLastItem) {
         await database.deleteLastItem();
       }
 
       if (!$manualBookmark$) {
-        await bookmarkPage();
+        await bookmarkPage(false);
       }
 
       if ($statisticsEnabled$ && trackerElm) {
@@ -2296,7 +2292,6 @@
       customReadingPointLeft = window.innerWidth / 2 - 2;
     }
 
-    showHeader = false;
     isSelectingCustomReadingPoint = true;
     document.body.classList.add('cursor-crosshair');
 
@@ -2430,20 +2425,37 @@
 
 {$collectReaderImageGallerySpoilerToggles$ ?? ''}
 {$handleUpdateImageGalleryPictureSpoilers$ ?? ''}
-<button
-  bind:this={readerHeaderHotzoneEl}
-  type="button"
-  class="reader-header-hotzone fixed inset-x-0 top-0 z-[9] h-8 w-full"
-  aria-label="Show reader controls"
-  on:click|stopPropagation={() => (showHeader = true)}
-></button>
-{#if showHeader}
+{#if !headerVisible}
+  <button
+    bind:this={readerControlsToggleEl}
+    type="button"
+    class="reader-chrome-toggle reader-controls-reveal"
+    style={readerChromeStyle}
+    title="Show controls"
+    aria-label="Show reader controls"
+    aria-expanded="false"
+    aria-controls="reader-controls"
+    on:click|stopPropagation={async () => {
+      $readerControlsHidden$ = false;
+      await tick();
+      document.getElementById('reader-header-toggle')?.focus({ preventScroll: true });
+    }}
+  >
+    <Fa icon={faChevronDown} />
+  </button>
+{/if}
+{#if headerVisible}
   <div
+    id="reader-controls"
     class="writing-horizontal-tb fixed inset-x-0 top-0 z-40 w-full"
     transition:fly|local={{ y: -300, easing: quintInOut }}
-    use:closeHeaderOnPointerDownOutside
   >
     <BookReaderHeader
+      on:hideControls={async () => {
+        $readerControlsHidden$ = true;
+        await tick();
+        readerControlsToggleEl?.focus({ preventScroll: true });
+      }}
       bookTitle={$rawBookData$?.title ?? ''}
       fontSize={$fontSize$}
       fontColor={$themeOption$?.fontColor ?? ''}
@@ -2459,23 +2471,22 @@
       autoScrollMultiplier={$multiplier$}
       {hasBookmarkData}
       annotationCount={annotations.length}
+      isFinished={$isBookFinished$}
       bind:isBookmarkScreen
       on:tocClick={() => {
         pauseTracker();
 
-        showHeader = false;
         tocIsOpen$.next(true);
       }}
       on:jumpClick={handleJump}
       on:completeBook={completeBook}
+      on:restartBook={() => reopenBook(true)}
+      on:markUnfinished={() => reopenBook()}
       on:setCustomReadingPoint={handleSetCustomReadingPoint}
       on:showCustomReadingPoint={() => {
-        showHeader = false;
         showCustomReadingPoint = true;
       }}
       on:resetCustomReadingPoint={() => {
-        showHeader = false;
-
         if ($pauseTrackerOnCustomPointChange$) {
           pauseTracker();
         }
@@ -2497,7 +2508,6 @@
       on:fullscreenClick={onFullscreenClick}
       on:bookmarkClick={() => bookmarkPage()}
       on:scrollToBookmarkClick={() => {
-        showHeader = false;
         scrollToBookmark();
       }}
       on:statisticsClick={() => {
@@ -2508,22 +2518,19 @@
         leaveReader(mergeEntries.STATISTICS.routeId, false);
       }}
       on:readerImageGalleryClick={() => {
-        showHeader = false;
         showReaderImageGallery = true;
       }}
       on:annotationsClick={() => {
-        showHeader = false;
         pauseTracker();
         showAnnotationsPanel = true;
       }}
       on:searchClick={() => {
-        showHeader = false;
         pauseTracker();
         showSearchPanel = true;
       }}
       on:settingsClick={() => leaveReader(mergeEntries.SETTINGS.routeId, false)}
       on:domainHintClick={onDomainHintClick}
-      on:bookManagerClick={() => leaveReader(mergeEntries.MANAGE.routeId)}
+      on:bookManagerClick={() => leaveReader(mergeEntries.MANAGE.routeId, false)}
     />
   </div>
 {/if}
@@ -2592,12 +2599,11 @@
     viewMode={$viewMode$}
     secondDimensionMaxValue={$secondDimensionMaxValue$}
     {firstDimensionMargin}
-    bottomChromeClearance={readerFooterClearance}
     autoPositionOnResize={$autoPositionOnResize$}
     avoidPageBreak={$avoidPageBreak$}
     pageColumns={$pageColumns$}
     paginationTransitionMode={$paginationTransitionMode$}
-    autoBookmark={$autoBookmark$}
+    autoBookmark={$autoBookmark$ && !readingStateChanging}
     autoBookmarkTime={$autoBookmarkTime$}
     multiplier={$multiplier$}
     bind:exploredCharCount
@@ -2628,7 +2634,7 @@
     }}
     on:annotationUpdate={updateAnnotationComment}
     on:annotationDelete={({ detail }) => deleteAnnotation(detail)}
-    on:bookmark={() => bookmarkPage({ hideHeader: false })}
+    on:bookmark={() => bookmarkPage(false)}
     on:trackerPause={() => pauseTracker(true)}
   />
   {#if lookup}
@@ -2673,7 +2679,7 @@
   <div
     class="reader-side-panel-shell writing-horizontal-tb fixed top-0 left-0 z-[60] flex h-full w-full max-w-xl flex-col justify-between"
     style={readerSurfaceStyle}
-    in:fly|local={{ x: -100, duration: 100, easing: quintInOut }}
+    in:fly|local={{ x: -100, duration: 180, easing: cubicOut }}
     use:clickOutside={() => {
       if ($statisticsEnabled$ && !wasTrackerPaused) {
         isTrackerPaused$.next(false);
@@ -2682,6 +2688,7 @@
     }}
   >
     <BookToc
+      on:navigate={({ detail }) => panelSound.navigate('contents', detail.closePanel)}
       sectionData={$sectionData$}
       tocEntries={$rawBookData$?.toc ?? []}
       verticalMode={$verticalMode$}
@@ -2698,7 +2705,7 @@
   <div
     class="reader-side-panel-shell writing-horizontal-tb fixed top-0 left-0 z-[60] flex h-full w-full max-w-xl flex-col justify-between"
     style={readerSurfaceStyle}
-    in:fly|local={{ x: -100, duration: 100, easing: quintInOut }}
+    in:fly|local={{ x: -100, duration: 180, easing: cubicOut }}
     use:clickOutside={closeSearchPanel}
   >
     <BookSearchPanel
@@ -2719,7 +2726,7 @@
   <div
     class="reader-side-panel-shell writing-horizontal-tb fixed top-0 left-0 z-[60] flex h-full w-full max-w-xl flex-col justify-between"
     style={readerSurfaceStyle}
-    in:fly|local={{ x: -100, duration: 100, easing: quintInOut }}
+    in:fly|local={{ x: -100, duration: 180, easing: cubicOut }}
     use:clickOutside={closeAnnotationsPanel}
   >
     <BookAnnotationsPanel
@@ -2772,45 +2779,31 @@
 {/if}
 
 {#if showSpinner}
-  <div
-    class="reader-loading-screen fixed inset-0 flex h-full w-full items-center justify-center"
-    style={readerChromeStyle}
-  >
-    <div class="reader-loading-indicator">
-      <Fa class="reader-loading-icon" icon={faSpinner} spin />
-      <div class="reader-loading-bar" aria-hidden="true"></div>
-    </div>
-  </div>
+  <ReaderLoadingScreen
+    fontColor={$themeOption$?.fontColor ?? ''}
+    backgroundColor={$themeOption$?.backgroundColor ?? ''}
+    label="Opening book"
+    icon={faBookOpen}
+  />
 {/if}
 
-<div
-  id="ttu-page-footer"
-  class="reader-footer writing-horizontal-tb fixed bottom-0 left-0 z-10 flex h-12 w-full items-end gap-2 px-3 pb-1.5 leading-none sm:px-4"
-  style={readerChromeStyle}
+<ReaderFooter
+  chapterLabel={footerChapterLabel}
+  {exploredCharCount}
+  {bookCharCount}
+  sectionData={$sectionData$ ?? []}
+  showCharacterCounter={$showCharacterCounter$}
+  expanded={showFooter}
+  chromeStyle={readerChromeStyle}
+  on:toggle={() => (showFooter = !showFooter)}
 >
-  <button
-    type="button"
-    class="reader-footer-toggle absolute inset-0 z-0"
-    aria-label="Toggle reader progress"
-    on:click={() => (showFooter = !showFooter)}
-  ></button>
-  {#if showFooter && bookCharCount}
-    {#if footerChapterLabel}
-      <div
-        class="reader-chapter-card writing-horizontal-tb relative z-10"
-        title={footerChapterLabel}
-      >
-        <span class="reader-chapter-card-label">{footerChapterLabel}</span>
-      </div>
-    {/if}
-  {/if}
-  <div class="reader-footer-controls relative z-10 ml-auto flex min-w-0 items-center gap-2">
+  <svelte:fragment slot="actions">
     {#if showTrackerIcon}
       <button
         type="button"
         title="Click to open Tracker Menu or Double Click to toggle Tracker"
         aria-label="Open or toggle reading tracker"
-        class="reader-footer-pill flex h-9 w-9 items-center justify-center sm:h-10 sm:w-10"
+        class="reader-footer-pill"
         class:reader-footer-pill--active={$isTrackerPaused$}
         class:animate-pulse={frozenPosition > -1}
         use:multiClickHandler={[trackerSingleClickHandler, trackerDblClickHandler]}
@@ -2822,7 +2815,7 @@
       <button
         type="button"
         aria-label="Sync reader data"
-        class="reader-footer-pill flex h-9 w-9 items-center justify-center sm:h-10 sm:w-10"
+        class="reader-footer-pill"
         class:reader-footer-pill--danger={externalStorageErrors > 1}
         class:animate-pulse={externalStorageErrors > 1 || isReplicating}
         on:click|stopPropagation={() => {
@@ -2830,7 +2823,6 @@
             wasTrackerPaused = $isTrackerPaused$;
             isTrackerPaused$.next(true);
           }
-
           executeReplication(false).finally(() => {
             if ($statisticsEnabled$ && !wasTrackerPaused) {
               isTrackerPaused$.next(false);
@@ -2841,47 +2833,8 @@
         <Fa icon={faCloudBolt} />
       </button>
     {/if}
-  </div>
-  {#if showFooter && bookCharCount}
-    {@const footerCopyText = [footerChapterLabel, readerProgressSummaryText]
-      .filter(Boolean)
-      .join(' - ')}
-    <div
-      class="reader-progress-card writing-horizontal-tb relative z-10 px-3 py-1.5 text-left leading-none select-none sm:px-4"
-      class:reader-progress-card--with-counter={$showCharacterCounter$}
-    >
-      <span class="reader-progress-layout">
-        <span class="reader-progress-track">
-          <span class="reader-progress-fill" style:width={`${readerProgressPercent}%`}></span>
-          {#each footerChapterTicks as tick (tick.key)}
-            <button
-              type="button"
-              class="reader-progress-tick"
-              aria-label={`Go to ${tick.label || 'chapter'}`}
-              style:left={`${tick.position}%`}
-              on:click|stopPropagation={() => goToChapterTick(tick)}
-            >
-              <span class="reader-progress-tick-label">{tick.label || 'Chapter'}</span>
-            </button>
-          {/each}
-        </span>
-        <button
-          type="button"
-          class="reader-progress-percent"
-          title="Copy reading progress"
-          aria-label="Copy reading progress"
-          on:click|stopPropagation={({ currentTarget }) =>
-            copyFooterProgress(footerCopyText, currentTarget)}
-        >
-          {#if $showCharacterCounter$}
-            <span class="reader-progress-counter">{readerProgressCounterText}</span>
-          {/if}
-          <span>{readerProgressText}</span>
-        </button>
-      </span>
-    </div>
-  {/if}
-</div>
+  </svelte:fragment>
+</ReaderFooter>
 
 {#if bookCompleted}
   <BookCompletionConfetti {confettiWidthModifier} {confettiMaxRuns} {window} />

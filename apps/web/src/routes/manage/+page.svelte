@@ -1,7 +1,9 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import { faUpload } from '@fortawesome/free-solid-svg-icons';
+  import { faBookOpen, faUpload } from '@fortawesome/free-solid-svg-icons';
   import BookCardList from '$lib/components/book-card/book-card-list.svelte';
+  import LibraryHome from '$lib/components/book-card/library-home.svelte';
+  import { getBookCardProgress, getUpNext } from '$lib/components/book-card/library-organization';
   import type { BookCardProps } from '$lib/components/book-card/book-card-props';
   import BookManagerHeader from '$lib/components/book-card/book-manager-header.svelte';
   import ServerLibraryDialog from '$lib/components/book-card/server-library-dialog.svelte';
@@ -13,10 +15,10 @@
   import MessageDialog from '$lib/components/message-dialog.svelte';
   import { preFilteredTitlesForStatistics$ } from '$lib/components/statistics/statistics-types';
   import { pxScreen } from '$lib/css-classes';
-  import type { BooksDbBookmarkData } from '$lib/data/database/books-db/versions/books-db';
   import { dialogManager } from '$lib/data/dialog-manager';
   import { pagePath } from '$lib/data/env';
   import { logger } from '$lib/data/logger';
+  import { soundDesign } from '$lib/data/sound-design';
   import { SortDirection, type SortOption } from '$lib/data/sort-types';
   import { getStorageHandler } from '$lib/data/storage/storage-handler-factory';
   import { StorageKey } from '$lib/data/storage/storage-types';
@@ -52,7 +54,17 @@
   import { pluralize } from '$lib/functions/utils';
   import { reduceToEmptyString } from '$lib/functions/rxjs/reduce-to-empty-string';
   import pLimit from 'p-limit';
-  import { combineLatest, map, Observable, share, Subject, switchMap, takeUntil } from 'rxjs';
+  import {
+    combineLatest,
+    map,
+    Observable,
+    share,
+    shareReplay,
+    startWith,
+    Subject,
+    switchMap,
+    takeUntil
+  } from 'rxjs';
   import { onDestroy, tick } from 'svelte';
   import Fa from 'svelte-fa';
 
@@ -76,7 +88,7 @@
             .filter((d) => $showExternalPlaceholder$ || !d.isPlaceholder)
             .map((d) => ({
               ...d,
-              ...bookmarkToProgress(bookmarkMap.get(d.id)),
+              ...getBookCardProgress(bookmarkMap.get(d.id)),
               annotationCount: annotationCounts.get(d.id) || 0
             }))
             .sort((card1: BookCardProps, card2: BookCardProps) =>
@@ -91,7 +103,7 @@
         )
       ];
     }),
-    share()
+    shareReplay({ bufferSize: 1, refCount: true })
   );
 
   const currentBookId$ = database.lastItem$.pipe(
@@ -99,8 +111,30 @@
     share()
   );
 
+  const upNext$ = combineLatest([
+    bookCards$,
+    database.statisticsChanged$.pipe(startWith(undefined))
+  ]).pipe(
+    switchMap(async ([books]) => {
+      if ($storageSource$ !== StorageKey.BROWSER) return [];
+      const completedTitles = await database.getCompletedBookTitles();
+      return getUpNext(books, completedTitles);
+    }),
+    share()
+  );
+
   let selectedBookIds: ReadonlySet<number> = new Set();
   let selectMode = false;
+  let showAll = false;
+  let libraryQuery = '';
+  let headerHeight = 96;
+
+  function measureHeader(node: HTMLDivElement) {
+    const observer = new ResizeObserver(() => (headerHeight = node.getBoundingClientRect().height));
+    observer.observe(node);
+    return { destroy: () => observer.disconnect() };
+  }
+
   let cancelToken = new AbortController();
   let cancelSignal = cancelToken.signal;
   let cancelTooltip = '';
@@ -124,15 +158,6 @@
     resetProgress();
     dialogManager.dialogs$.next([]);
   });
-
-  function bookmarkToProgress(b: BooksDbBookmarkData | undefined) {
-    return b?.progress
-      ? {
-          progress: typeof b.progress === 'string' ? +b.progress.slice(0, -1) : b.progress,
-          lastBookmarkModified: b.lastBookmarkModified || 0
-        }
-      : { progress: 0, lastBookmarkModified: 0 };
-  }
 
   function sortBookCards(
     card1: BookCardProps,
@@ -338,6 +363,8 @@
 
     if (error) {
       showError(errorTitle, error, 'Error(s) occurred during bookimport');
+    } else if (!cancelSignal.aborted) {
+      soundDesign.play('success');
     }
   }
 
@@ -395,10 +422,21 @@
   }
 
   function onSelectAllBooks() {
-    const bookCards = $bookCards$;
+    const searchTerm = libraryQuery.trim().toLocaleLowerCase();
+    const bookCards =
+      $storageSource$ === StorageKey.BROWSER
+        ? $bookCards$.filter((book) => book.title.toLocaleLowerCase().includes(searchTerm))
+        : $bookCards$;
     selectedBookIds = cloneMutateSet(selectedBookIds, (set) => {
       bookCards.forEach((x) => set.add(x.id));
     });
+  }
+
+  function selectedToStatistics() {
+    $preFilteredTitlesForStatistics$ = new Set(
+      $bookCards$.filter((card) => selectedBookIds.has(card.id)).map((book) => book.title)
+    );
+    goto(`${pagePath}${mergeEntries.STATISTICS.routeId}`);
   }
 
   function backToCurrentBook() {
@@ -408,7 +446,7 @@
   }
 
   async function removeBooks(bookIds: number[]) {
-    if (!operationAllowed()) {
+    if (!selectMode || !bookIds.length || !operationAllowed()) {
       return;
     }
 
@@ -443,6 +481,8 @@
 
     if (error) {
       showError('Deletion failed', error, 'Error(s) occurred during deletion');
+    } else if (deleted.length) {
+      soundDesign.play('remove');
     }
   }
 
@@ -450,7 +490,7 @@
     dialogManager.dialogs$.next([
       {
         component: LoadingDialog,
-        props: { label },
+        props: { label, icon: faBookOpen },
         disableCloseOnClick: true
       }
     ]);
@@ -554,12 +594,12 @@
 
   function onReplicateData() {
     exportAllBooks = false;
-    dialogManager.dialogs$.next([{ component: BookExportDialog, disableCloseOnClick: true }]);
+    dialogManager.dialogs$.next([{ component: BookExportDialog, nativeModal: true }]);
   }
 
   function onReplicateAllData() {
     exportAllBooks = true;
-    dialogManager.dialogs$.next([{ component: BookExportDialog, disableCloseOnClick: true }]);
+    dialogManager.dialogs$.next([{ component: BookExportDialog, nativeModal: true }]);
   }
 
   async function onDeleteStatistics() {
@@ -728,12 +768,12 @@
 </script>
 
 <svelte:head>
-  <title>{formatPageTitle('Book Manager')}</title>
+  <title>{formatPageTitle('Library')}</title>
 </svelte:head>
 
 {$replicator$ ?? ''}
 
-<div class="elevation-4 fixed inset-x-0 top-0 z-10">
+<div class="fixed inset-x-0 top-0 z-10" use:measureHeader>
   <BookManagerHeader
     hasBookOpened={!!$currentBookId$}
     selectedCount={selectedBookIds.size}
@@ -743,6 +783,8 @@
     {replicationToProgress}
     {replicationProgressRemaining}
     bind:selectMode
+    bind:showAll
+    bookCount={$bookCards$?.length || 0}
     on:selectAllClick={onSelectAllBooks}
     on:backToBookClick={backToCurrentBook}
     on:removeClick={() => removeBooks(Array.from(selectedBookIds))}
@@ -751,24 +793,16 @@
     on:domainHintClick={onDomainHintClick}
     on:bugReportClick={onBugReportClick}
     on:cancelReplication={cancelCurrentReplication}
-    on:selectionToStatistics={() => {
-      $preFilteredTitlesForStatistics$ = new Set(
-        $bookCards$.filter((card) => selectedBookIds.has(card.id)).map((book) => book.title)
-      );
-
-      goto(`${pagePath}${mergeEntries.STATISTICS.routeId}`);
-    }}
-    on:deleteStatistics={onDeleteStatistics}
     on:replicateData={onReplicateData}
     on:replicateAllData={onReplicateAllData}
     on:importBackup={(ev) => onImportBackup(ev.detail)}
   />
 </div>
 
-<div
-  tabindex="0"
-  role="button"
-  class="{pxScreen} h-full pt-16 xl:pt-14"
+<main
+  class="{pxScreen} h-full"
+  style:padding-top={`${headerHeight + 20}px`}
+  style:--library-header-height={`${headerHeight}px`}
   on:dragenter={(ev) => ev.preventDefault()}
   on:dragover={(ev) => ev.preventDefault()}
   on:dragend={(ev) => ev.preventDefault()}
@@ -778,13 +812,31 @@
   {#if !$bookCards$ || $booksAreLoading$}
     Loading...
   {:else if $bookCards$.length}
-    <BookCardList
-      currentBookId={$currentBookId$}
-      {selectedBookIds}
-      bookCards={$bookCards$}
-      on:bookClick={(ev) => onBookClick(ev.detail.id)}
-      on:removeBookClick={(ev) => removeBooks([ev.detail.id])}
-    />
+    {#if $storageSource$ === StorageKey.BROWSER}
+      <LibraryHome
+        bind:showAll
+        bind:query={libraryQuery}
+        bind:selectMode
+        {selectedBookIds}
+        books={$bookCards$}
+        upNext={$upNext$ || []}
+        currentBookId={$currentBookId$}
+        on:selectAllClick={onSelectAllBooks}
+        on:removeClick={() => removeBooks(Array.from(selectedBookIds))}
+        on:selectionToStatistics={selectedToStatistics}
+        on:deleteStatistics={onDeleteStatistics}
+        on:replicateData={onReplicateData}
+        on:bookClick={(ev) => onBookClick(ev.detail.id)}
+      />
+    {:else}
+      <BookCardList
+        currentBookId={$currentBookId$}
+        {selectedBookIds}
+        {selectMode}
+        bookCards={$bookCards$}
+        on:bookClick={(ev) => onBookClick(ev.detail.id)}
+      />
+    {/if}
   {:else}
     <div class="flex justify-center pt-44 text-gray-400 text-opacity-40">
       <div class="flex w-3/6 justify-center xl:w-3/12">
@@ -801,4 +853,4 @@
       />
     </label>
   {/if}
-</div>
+</main>

@@ -1,93 +1,48 @@
 <script lang="ts">
-  import { browser } from '$app/environment';
   import BookExportSelection from '$lib/components/book-export/book-export-selection.svelte';
-  import DialogTemplate from '$lib/components/dialog-template.svelte';
-  import Ripple from '$lib/components/ripple.svelte';
-  import { buttonClasses, primaryButtonClasses } from '$lib/css-classes';
+  import Modal from '$lib/components/modal.svelte';
   import { StorageKey } from '$lib/data/storage/storage-types';
-  import {
-    getStorageIconData,
-    isStorageSourceAvailable,
-    storageSource$
-  } from '$lib/data/storage/storage-view';
-  import {
-    fsStorageSource$,
-    gDriveStorageSource$,
-    lastExportedTarget$,
-    lastExportedTypes$,
-    oneDriveStorageSource$,
-    webDavStorageSource$
-  } from '$lib/data/store';
+  import { lastExportedTarget$, lastExportedTypes$ } from '$lib/data/store';
   import { executeReplicate$ } from '$lib/functions/replication/replication-progress';
   import { createEventDispatcher } from 'svelte';
 
-  let icons = [
-    { ...getStorageIconData(StorageKey.BACKUP), source: StorageKey.BACKUP, label: 'Zip File' },
-    { ...getStorageIconData(StorageKey.BROWSER), source: StorageKey.BROWSER, label: 'Browser DB' }
-  ];
-
-  const dispatch = createEventDispatcher<{
-    close: void;
-  }>();
-
-  $: if (browser) {
-    icons = [
-      ...icons,
-      ...(isStorageSourceAvailable(StorageKey.GDRIVE, $gDriveStorageSource$, window)
-        ? [{ ...getStorageIconData(StorageKey.GDRIVE), source: StorageKey.GDRIVE, label: 'GDrive' }]
-        : []),
-      ...(isStorageSourceAvailable(StorageKey.ONEDRIVE, $oneDriveStorageSource$, window)
-        ? [
-            {
-              ...getStorageIconData(StorageKey.ONEDRIVE),
-              source: StorageKey.ONEDRIVE,
-              label: 'OneDrive'
-            }
-          ]
-        : []),
-      ...(isStorageSourceAvailable(StorageKey.WEBDAV, $webDavStorageSource$, window)
-        ? [
-            {
-              ...getStorageIconData(StorageKey.WEBDAV),
-              source: StorageKey.WEBDAV,
-              label: 'WebDAV'
-            }
-          ]
-        : []),
-      ...(isStorageSourceAvailable(StorageKey.FS, $fsStorageSource$, window)
-        ? [{ ...getStorageIconData(StorageKey.FS), source: StorageKey.FS, label: 'Filesystem' }]
-        : [])
-    ].filter((icon) => icon.source !== $storageSource$);
-  }
+  const dispatch = createEventDispatcher<{ close: void }>();
+  let modal: Modal;
+  $: canExport = !!$lastExportedTypes$.length;
 
   function replicateData() {
+    if (!canExport) return;
+    lastExportedTarget$.next(StorageKey.BACKUP);
     executeReplicate$.next();
-
-    dispatch('close');
+    modal.close();
   }
 </script>
 
-<DialogTemplate>
-  <svelte:fragment slot="content">
-    <BookExportSelection
-      {icons}
-      bind:target={$lastExportedTarget$}
-      bind:dataToReplicate={$lastExportedTypes$}
-    />
-  </svelte:fragment>
-  <div class="flex grow flex-wrap justify-end gap-2" slot="footer">
-    <button class={buttonClasses} on:click={() => dispatch('close')}>
-      Cancel
-      <Ripple />
-    </button>
+<Modal
+  bind:this={modal}
+  id="book-export"
+  title="Export books"
+  description="Choose what to include."
+  width="32rem"
+  on:close={() => dispatch('close')}
+>
+  <BookExportSelection bind:dataToReplicate={$lastExportedTypes$} />
+  <svelte:fragment slot="footer">
+    {#if !canExport}<p role="status">Choose at least one item to export.</p>{/if}
+    <button type="button" class="app-button" on:click={() => modal.close()}>Cancel</button>
     <button
-      class={primaryButtonClasses}
-      class:cursor-not-allowed={!$lastExportedTypes$.length}
-      disabled={!$lastExportedTypes$.length}
-      on:click={replicateData}
+      type="button"
+      class="app-button app-button--primary"
+      disabled={!canExport}
+      on:click={replicateData}>Export</button
     >
-      Start
-      <Ripple />
-    </button>
-  </div>
-</DialogTemplate>
+  </svelte:fragment>
+</Modal>
+
+<style>
+  p {
+    flex-basis: 100%;
+    color: var(--app-chrome-muted);
+    font-size: 0.75rem;
+  }
+</style>

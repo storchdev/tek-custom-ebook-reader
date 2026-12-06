@@ -1,5 +1,6 @@
 <script lang="ts">
   import { createEventDispatcher, tick } from 'svelte';
+  import { soundDesign } from '$lib/data/sound-design';
   import Fa from 'svelte-fa';
   import {
     faArrowDownWideShort,
@@ -7,6 +8,8 @@
     faArrowUpShortWide,
     faBookOpen,
     faChevronDown,
+    faChevronLeft,
+    faChevronRight,
     faChevronUp,
     faFilter,
     faFloppyDisk,
@@ -38,7 +41,7 @@
     type AnnotationColor
   } from './annotation-colors';
   import { formatAnnotationTimestamp, getAnnotationEditedAt } from './annotation-time';
-  import AnnotationLinkifiedText from './annotation-linkified-text.svelte';
+  import AnnotationMarkdown from './annotation-markdown.svelte';
   import {
     annotationCommentCollapsedLineCount,
     hasAnnotationCommentOverflow,
@@ -79,6 +82,9 @@
   let expandedCommentIds = new Set<string>();
   let expandableCommentIds = new Set<string>();
   const collapsedCommentLineCount = annotationCommentCollapsedLineCount;
+  const annotationsPerPage = 10;
+  let annotationPage = 0;
+  let annotationsListEl: HTMLDivElement | undefined;
 
   $: panelStyle = getReaderChromeStyle({ fontSize, fontColor, backgroundColor });
   $: activeSortMode = getAnnotationSortMode($lastAnnotationSortMode$);
@@ -127,12 +133,22 @@
   $: sortedAnnotations = filteredAnnotations
     .slice()
     .sort((a, b) => compareAnnotationsForPanel(a, b, activeSortMode, activeSortDirection));
+  $: annotationPageCount = Math.max(1, Math.ceil(sortedAnnotations.length / annotationsPerPage));
+  $: if (annotationPage >= annotationPageCount) {
+    annotationPage = annotationPageCount - 1;
+  }
+  $: annotationPageStart = annotationPage * annotationsPerPage;
+  $: visibleAnnotations = sortedAnnotations.slice(
+    annotationPageStart,
+    annotationPageStart + annotationsPerPage
+  );
+  $: void scrollAnnotationPageToTop(annotationPage);
   $: isFilteringAnnotations =
     searchTerms.length > 0 ||
     selectedAnnotationColor !== 'all' ||
     selectedAnnotationSection !== 'all';
   $: panelSubtitle = isFilteringAnnotations
-    ? `${sortedAnnotations.length} of ${annotations.length} shown`
+    ? `${sortedAnnotations.length} of ${annotations.length} match`
     : `${annotations.length} saved`;
   $: if (
     editingAnnotationId &&
@@ -315,17 +331,33 @@
     return value.trim().toLocaleLowerCase();
   }
 
+  function resetAnnotationPage() {
+    annotationPage = 0;
+    void scrollAnnotationPageToTop(0);
+  }
+
+  async function scrollAnnotationPageToTop(page: number) {
+    await tick();
+
+    if (annotationsListEl && page === annotationPage) {
+      annotationsListEl.scrollTop = 0;
+    }
+  }
+
   function setAnnotationSortMode(event: Event) {
     if (!(event.currentTarget instanceof HTMLSelectElement)) {
       return;
     }
 
     $lastAnnotationSortMode$ = getAnnotationSortMode(event.currentTarget.value);
+    resetAnnotationPage();
   }
 
   function toggleAnnotationSortDirection() {
+    soundDesign.play('toggle');
     $lastAnnotationSortDirection$ =
       activeSortDirection === SortDirection.ASC ? SortDirection.DESC : SortDirection.ASC;
+    resetAnnotationPage();
   }
 
   function setAnnotationColorFilter(event: Event) {
@@ -335,6 +367,7 @@
 
     const nextColor = event.currentTarget.value;
     selectedAnnotationColor = isAnnotationColor(nextColor) ? nextColor : 'all';
+    resetAnnotationPage();
   }
 
   function setAnnotationSectionFilter(event: Event) {
@@ -348,6 +381,7 @@
     )
       ? nextSection
       : 'all';
+    resetAnnotationPage();
   }
 
   function isAnnotationColor(value: string): value is AnnotationColor {
@@ -355,11 +389,13 @@
   }
 
   function editAnnotation(annotation: BooksDbAnnotation) {
+    if (editingAnnotationId !== annotation.id) soundDesign.play('open');
     editingAnnotationId = annotation.id;
     draftComment = annotation.comment;
   }
 
-  function cancelEditing() {
+  function cancelEditing(audible = false) {
+    if (audible && editingAnnotationId) soundDesign.play('close');
     editingAnnotationId = '';
     draftComment = '';
   }
@@ -368,6 +404,7 @@
     const comment = draftComment.trim();
 
     if (comment === annotation.comment) {
+      soundDesign.play('click');
       cancelEditing();
       return;
     }
@@ -382,6 +419,12 @@
   function handleDraftCommentKeydown(event: KeyboardEvent, annotation: BooksDbAnnotation) {
     event.stopPropagation();
 
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      cancelEditing(true);
+      return;
+    }
+
     if (event.key !== 'Enter' || event.shiftKey || event.isComposing) {
       return;
     }
@@ -391,6 +434,7 @@
   }
 
   function toggleCommentExpanded(annotationId: string) {
+    soundDesign.play(expandedCommentIds.has(annotationId) ? 'compact' : 'click');
     const nextExpandedCommentIds = new Set(expandedCommentIds);
 
     if (nextExpandedCommentIds.has(annotationId)) {
@@ -552,6 +596,7 @@
       class="annotations-panel-close"
       title="Close annotations"
       aria-label="Close annotations"
+      data-sound="none"
       on:click={() => dispatch('close')}
     >
       <Fa icon={faXmark} />
@@ -568,6 +613,7 @@
         bind:value={searchQuery}
         placeholder="Search annotations"
         aria-label="Search annotations"
+        on:input={resetAnnotationPage}
         on:keydown|stopPropagation={() => {}}
       />
       {#if searchQuery}
@@ -576,7 +622,10 @@
           class="annotations-panel-search-clear"
           title="Clear search"
           aria-label="Clear search"
-          on:click={() => (searchQuery = '')}
+          on:click={() => {
+            searchQuery = '';
+            resetAnnotationPage();
+          }}
           on:keydown|stopPropagation={() => {}}
         >
           <Fa icon={faXmark} />
@@ -622,6 +671,7 @@
         title={`${activeSortDirectionLabel}. Click to switch ${nextSortDirectionLabel}.`}
         aria-label={`Sort direction: ${activeSortDirectionLabel}. Click to switch ${nextSortDirectionLabel}.`}
         aria-pressed={activeSortDirection === SortDirection.DESC}
+        data-sound="none"
         on:click|stopPropagation={toggleAnnotationSortDirection}
         on:keydown|stopPropagation={() => {}}
       >
@@ -646,9 +696,9 @@
     </div>
   </div>
 
-  <div class="annotations-panel-list">
+  <div class="annotations-panel-list" bind:this={annotationsListEl}>
     {#if sortedAnnotations.length}
-      {#each sortedAnnotations as annotation (annotation.id)}
+      {#each visibleAnnotations as annotation (annotation.id)}
         {@const chapterLabel = getChapterLabel(annotation)}
         {@const isCommentExpanded = expandedCommentIds.has(annotation.id)}
         {@const canExpandAnnotationComment =
@@ -663,7 +713,7 @@
           style:--book-annotation-base={getAnnotationColorValue(annotation.color)}
         >
           <span class="annotation-item-swatch" aria-hidden="true"></span>
-          <span class="annotation-item-content">
+          <div class="annotation-item-content">
             <span class="annotation-item-meta">
               <span class="annotation-item-location" title={chapterLabel}>{chapterLabel}</span>
               <span class="annotation-item-time-stack">
@@ -679,21 +729,22 @@
             </span>
             <span class="annotation-item-quote">{annotation.selectedText}</span>
             {#if annotation.comment && editingAnnotationId !== annotation.id}
-              <span class="annotation-item-comment-shell">
-                <span
+              <div class="annotation-item-comment-shell">
+                <div
                   use:measureCommentExpansion={{ id: annotation.id, comment: annotation.comment }}
                   class="annotation-item-comment"
                   class:annotation-item-comment--clamped={!isCommentExpanded}
                   class:annotation-item-comment--expanded={isCommentExpanded}
                   style:--annotation-item-comment-line-clamp={collapsedCommentLineCount}
                 >
-                  <AnnotationLinkifiedText text={annotation.comment} />
-                </span>
+                  <AnnotationMarkdown text={annotation.comment} />
+                </div>
                 {#if canExpandAnnotationComment}
                   <button
                     type="button"
                     class="annotation-item-comment-expand"
                     aria-expanded={isCommentExpanded}
+                    data-sound="none"
                     on:pointerdown|stopPropagation={() => {}}
                     on:click|stopPropagation={() => toggleCommentExpanded(annotation.id)}
                     on:keydown|stopPropagation={(event) => {
@@ -709,7 +760,7 @@
                     </span>
                   </button>
                 {/if}
-              </span>
+              </div>
             {/if}
             {#if editingAnnotationId === annotation.id}
               <span class="annotation-item-editor">
@@ -727,7 +778,8 @@
                   <button
                     type="button"
                     class="annotation-item-editor-secondary"
-                    on:click|stopPropagation={cancelEditing}
+                    data-sound="none"
+                    on:click|stopPropagation={() => cancelEditing(true)}
                   >
                     Cancel
                   </button>
@@ -743,13 +795,14 @@
                 </span>
               </span>
             {/if}
-          </span>
+          </div>
           <span class="annotation-item-actions">
             <button
               type="button"
               class="annotation-item-jump"
               title="Go to annotation"
               aria-label="Go to annotation"
+              data-sound="none"
               on:click|stopPropagation={() => dispatch('jump', annotation)}
               on:keydown|stopPropagation={() => {}}
             >
@@ -762,6 +815,7 @@
               class="annotation-item-edit"
               title="Edit annotation"
               aria-label="Edit annotation"
+              data-sound="none"
               on:click|stopPropagation={() => editAnnotation(annotation)}
               on:keydown|stopPropagation={() => {}}
             >
@@ -796,6 +850,34 @@
       </div>
     {/if}
   </div>
+
+  {#if annotationPageCount > 1}
+    <nav class="annotations-panel-pagination" aria-label="Annotation pages">
+      <button
+        type="button"
+        aria-label="Previous annotations"
+        disabled={annotationPage === 0}
+        on:click={() => (annotationPage -= 1)}
+        on:keydown|stopPropagation={() => {}}
+      >
+        <Fa icon={faChevronLeft} />
+        <span>Previous</span>
+      </button>
+      <span class="annotations-panel-page-range" role="status" aria-live="polite">
+        {annotationPageStart + 1}–{annotationPageStart + visibleAnnotations.length} of {sortedAnnotations.length}
+      </span>
+      <button
+        type="button"
+        aria-label="Next annotations"
+        disabled={annotationPage === annotationPageCount - 1}
+        on:click={() => (annotationPage += 1)}
+        on:keydown|stopPropagation={() => {}}
+      >
+        <span>Next</span>
+        <Fa icon={faChevronRight} />
+      </button>
+    </nav>
+  {/if}
 </div>
 
 <style lang="scss">
@@ -803,15 +885,10 @@
     display: flex;
     height: 100%;
     width: 100%;
+    min-width: 0;
     flex-direction: column;
     overscroll-behavior: contain;
-    background:
-      linear-gradient(
-        145deg,
-        color-mix(in srgb, var(--reader-page-bg) 94%, var(--reader-page-text) 6%),
-        color-mix(in srgb, var(--reader-page-bg) 88%, var(--reader-page-text) 12%)
-      ),
-      var(--reader-page-bg);
+    background: var(--reader-page-bg);
     color: var(--reader-page-text);
     font-size: var(--reader-ui-font-size);
   }
@@ -838,8 +915,8 @@
     align-items: center;
     justify-content: center;
     border-radius: 0.625rem;
-    background: color-mix(in srgb, var(--app-accent) 16%, transparent);
-    color: var(--app-accent);
+    background: color-mix(in srgb, var(--reader-page-text) 6%, var(--reader-page-bg));
+    color: color-mix(in srgb, var(--reader-page-text) 72%, var(--reader-page-bg));
   }
 
   .annotations-panel-title-icon {
@@ -850,8 +927,9 @@
 
   .annotations-panel-title-main {
     font-size: var(--reader-ui-title-font-size);
-    font-weight: 850;
-    line-height: 1.1;
+    font-weight: 650;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
   }
 
   .annotations-panel-title-sub {
@@ -917,7 +995,7 @@
   .annotations-panel-filter:focus-within,
   .annotations-panel-sort:focus-within {
     border-color: color-mix(in srgb, var(--app-accent) 62%, transparent);
-    box-shadow: var(--app-focus-ring);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--reader-page-text) 32%, transparent);
   }
 
   .annotations-panel-control-icon {
@@ -936,12 +1014,24 @@
     color: var(--reader-page-text);
     font: inherit;
     font-size: var(--reader-ui-small-font-size);
-    font-weight: 720;
+    font-weight: 500;
     outline: none;
+  }
+
+  .annotations-panel-search input:focus,
+  .annotations-panel-filter select:focus,
+  .annotations-panel-sort select:focus {
+    border: 0;
+    outline: none;
+    box-shadow: none;
   }
 
   .annotations-panel-search input::placeholder {
     color: color-mix(in srgb, var(--reader-page-text) 44%, transparent);
+  }
+
+  .annotations-panel-search input::-webkit-search-cancel-button {
+    display: none;
   }
 
   .annotations-panel-filter select,
@@ -993,53 +1083,88 @@
     flex: 1;
     overflow: auto;
     overscroll-behavior: contain;
+    scrollbar-gutter: stable;
     padding: 0.75rem;
+  }
+
+  .annotations-panel-pagination {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    border-top: 1px solid color-mix(in srgb, var(--reader-page-text) 9%, transparent);
+    padding: 0.65rem 0.75rem;
+    font-size: var(--reader-ui-small-font-size);
+  }
+
+  .annotations-panel-pagination button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-height: 2.25rem;
+    border: 0;
+    border-radius: 0.5rem;
+    padding: 0.35rem 0.5rem;
+    background: transparent;
+    color: var(--reader-page-text);
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .annotations-panel-pagination button:hover:not(:disabled),
+  .annotations-panel-pagination button:focus-visible {
+    background: color-mix(in srgb, var(--reader-page-text) 9%, transparent);
+  }
+
+  .annotations-panel-pagination button:focus-visible {
+    outline: 2px solid var(--app-accent);
+    outline-offset: 2px;
+  }
+
+  .annotations-panel-pagination button:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .annotations-panel-page-range {
+    color: color-mix(in srgb, var(--reader-page-text) 68%, transparent);
+    font-variant-numeric: tabular-nums;
   }
 
   .annotation-item {
     --book-annotation-base: #f5c84b;
     display: grid;
     width: 100%;
-    grid-template-columns: 0.45rem minmax(0, 1fr) auto;
+    grid-template-columns: 0.2rem minmax(0, 1fr) auto;
     gap: 0.75rem;
-    margin-bottom: 0.625rem;
-    border: 1px solid color-mix(in srgb, var(--reader-page-text) 11%, transparent);
-    border-radius: 0.75rem;
-    background:
-      linear-gradient(
-        135deg,
-        color-mix(in srgb, var(--book-annotation-base) 13%, transparent),
-        color-mix(in srgb, var(--reader-page-bg) 74%, transparent)
-      ),
-      color-mix(in srgb, var(--reader-page-bg) 90%, transparent);
+    margin-bottom: 0.65rem;
+    border: 1px solid color-mix(in srgb, var(--reader-page-text) 12%, var(--reader-page-bg));
+    border-radius: 0.625rem;
+    background: color-mix(in srgb, var(--reader-page-text) 2%, var(--reader-page-bg));
     color: inherit;
-    padding: 0.75rem;
+    padding: 0.85rem 0.65rem 0.85rem 0.75rem;
     text-align: left;
-    outline: none;
     transition:
       border-color 140ms ease,
-      box-shadow 140ms ease,
-      transform 140ms ease;
+      background-color 140ms ease;
   }
 
   .annotation-item:hover,
   .annotation-item:focus-within {
-    border-color: color-mix(in srgb, var(--book-annotation-base) 52%, transparent);
-    box-shadow: 0 16px 34px rgba(5, 7, 10, 0.16);
-    transform: translateY(-1px);
+    border-color: color-mix(in srgb, var(--book-annotation-base) 40%, var(--reader-page-text) 20%);
+    background: color-mix(in srgb, var(--reader-page-text) 4%, var(--reader-page-bg));
   }
 
   .annotation-item--editing {
-    border-color: color-mix(in srgb, var(--book-annotation-base) 58%, transparent);
-    box-shadow: 0 16px 34px rgba(5, 7, 10, 0.14);
+    border-color: color-mix(in srgb, var(--book-annotation-base) 48%, var(--reader-page-text));
   }
 
   .annotation-item-swatch {
     height: 100%;
     min-height: 4.5rem;
-    border-radius: 999px;
-    background: var(--book-annotation-base);
-    box-shadow: 0 0 18px color-mix(in srgb, var(--book-annotation-base) 32%, transparent);
+    border-radius: 0.15rem;
+    background: color-mix(in srgb, var(--book-annotation-base) 72%, var(--reader-page-bg));
   }
 
   .annotation-item-content {
@@ -1058,7 +1183,7 @@
     gap: 0.3rem;
     color: color-mix(in srgb, var(--reader-page-text) 54%, transparent);
     font-size: var(--reader-ui-small-font-size);
-    font-weight: 620;
+    font-weight: 400;
     line-height: 1.25;
   }
 
@@ -1112,8 +1237,8 @@
     overflow: hidden;
     overflow-wrap: anywhere;
     font-size: var(--reader-reading-font-size);
-    font-weight: 500;
-    line-height: 1.3;
+    font-weight: 400;
+    line-height: 1.6;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 3;
     line-clamp: 3;
@@ -1124,19 +1249,18 @@
     min-width: 0;
     flex-direction: column;
     gap: 0.45rem;
-    border: 1px solid color-mix(in srgb, var(--book-annotation-base) 16%, transparent);
-    border-radius: 0.55rem;
-    background: color-mix(in srgb, var(--reader-page-bg) 72%, transparent);
-    padding: 0.55rem;
+    border-top: 1px solid color-mix(in srgb, var(--reader-page-text) 10%, var(--reader-page-bg));
+    padding-top: 0.65rem;
+    margin-top: 0.15rem;
   }
 
   .annotation-item-comment {
-    color: color-mix(in srgb, var(--reader-page-text) 68%, transparent);
+    color: color-mix(in srgb, var(--reader-page-text) 76%, var(--reader-page-bg));
     overflow-wrap: anywhere;
-    font-size: var(--reader-reading-font-size);
-    font-weight: 250;
-    line-height: 1.35;
-    white-space: pre-wrap;
+    font-size: var(--reader-ui-font-size);
+    font-weight: 400;
+    line-height: 1.55;
+    white-space: normal;
   }
 
   .annotation-item-comment--clamped {
@@ -1153,46 +1277,30 @@
 
   .annotation-item-comment-expand {
     display: inline-flex;
-    width: 100%;
+    align-self: flex-start;
     align-items: center;
-    justify-content: center;
     gap: 0.4rem;
     cursor: pointer;
-    border: 1px solid color-mix(in srgb, var(--book-annotation-base) 26%, transparent);
-    border-radius: 0.5rem;
-    background:
-      linear-gradient(
-        135deg,
-        color-mix(in srgb, var(--book-annotation-base) 13%, transparent),
-        color-mix(in srgb, var(--reader-page-text) 5%, transparent)
-      ),
-      color-mix(in srgb, var(--reader-page-bg) 78%, transparent);
-    color: color-mix(in srgb, var(--reader-page-text) 76%, var(--book-annotation-base));
+    border: 1px solid transparent;
+    border-radius: 0.35rem;
+    background: transparent;
+    color: color-mix(in srgb, var(--reader-page-text) 72%, var(--reader-page-bg));
     font: inherit;
     font-size: var(--reader-ui-small-font-size);
-    font-weight: 820;
+    font-weight: 500;
     outline: none;
-    padding: 0.36rem 0.55rem;
-    transition:
-      background-color 140ms ease,
-      border-color 140ms ease,
-      box-shadow 140ms ease,
-      color 140ms ease,
-      transform 140ms ease;
+    padding: 0.25rem 0.4rem;
   }
 
   .annotation-item-comment-expand:hover,
   .annotation-item-comment-expand:focus-visible {
-    border-color: color-mix(in srgb, var(--book-annotation-base) 54%, transparent);
-    background:
-      linear-gradient(
-        135deg,
-        color-mix(in srgb, var(--book-annotation-base) 20%, transparent),
-        color-mix(in srgb, var(--reader-page-text) 8%, transparent)
-      ),
-      color-mix(in srgb, var(--reader-page-bg) 72%, transparent);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--book-annotation-base) 16%, transparent);
+    background: color-mix(in srgb, var(--reader-page-text) 7%, var(--reader-page-bg));
     color: var(--reader-page-text);
+  }
+
+  .annotation-item-comment-expand:focus-visible {
+    outline: 2px solid var(--reader-page-text);
+    outline-offset: 1px;
   }
 
   .annotation-item-comment-expand:active {
@@ -1202,7 +1310,7 @@
   .annotation-item-comment-expand-icon {
     display: inline-flex;
     align-items: center;
-    color: var(--book-annotation-base);
+    color: inherit;
     font-size: var(--reader-ui-xsmall-font-size);
   }
 
@@ -1358,7 +1466,7 @@
   .annotation-item-editor-save {
     border: 1px solid color-mix(in srgb, var(--app-accent) 68%, transparent);
     background: var(--app-accent);
-    color: #ffffff;
+    color: var(--app-accent-contrast);
     box-shadow: 0 10px 22px color-mix(in srgb, var(--app-accent) 18%, transparent);
   }
 
@@ -1370,7 +1478,7 @@
 
   .annotation-item-editor-save:hover,
   .annotation-item-editor-save:focus-visible {
-    border-color: color-mix(in srgb, var(--app-accent) 82%, #ffffff 18%);
+    border-color: color-mix(in srgb, var(--app-accent) 82%, var(--font-color) 18%);
     background: color-mix(in srgb, var(--app-accent-strong) 82%, var(--app-accent));
     box-shadow: 0 12px 24px color-mix(in srgb, var(--app-accent) 24%, transparent);
     transform: translateY(-1px);
@@ -1416,7 +1524,7 @@
   .annotations-panel-empty-title {
     margin-top: 1rem;
     font-size: var(--reader-ui-title-font-size);
-    font-weight: 820;
+    font-weight: 600;
   }
 
   .annotations-panel-empty-copy {
@@ -1427,9 +1535,17 @@
     line-height: 1.35;
   }
 
+  @media (prefers-reduced-motion: reduce) {
+    .annotation-item,
+    .annotation-item-actions button,
+    .annotation-item-editor-actions button {
+      transition: none;
+    }
+  }
+
   @media (max-width: 28rem) {
     .annotation-item {
-      grid-template-columns: 0.4rem minmax(0, 1fr) auto;
+      grid-template-columns: 0.2rem minmax(0, 1fr) auto;
       gap: 0.6rem;
     }
   }

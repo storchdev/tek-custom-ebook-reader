@@ -5,7 +5,7 @@
  */
 
 import type { BooksDbAnnotation } from '$lib/data/database/books-db/versions/books-db';
-import { getAnnotationColorValue } from './annotation-colors';
+import { getAnnotationColorValue } from './annotation-colors.ts';
 
 const annotationHighlightClass = 'book-annotation-highlight';
 
@@ -303,13 +303,15 @@ function getTextPointAtOffset(root: HTMLElement, targetOffset: number) {
 
 function wrapRangeWithAnnotation(document: Document, range: Range, annotation: BooksDbAnnotation) {
   const textNodes = getTextNodesInRange(document, range);
+  // Splitting selected text mutates the live Range; retain its original boundaries.
+  const { startContainer, endContainer, startOffset: rangeStart, endOffset: rangeEnd } = range;
   const spans: HTMLSpanElement[] = [];
 
   for (let index = textNodes.length - 1; index >= 0; index -= 1) {
     const textNode = textNodes[index];
     const textLength = textNode.textContent?.length || 0;
-    const startOffset = textNode === range.startContainer ? range.startOffset : 0;
-    const endOffset = textNode === range.endContainer ? range.endOffset : textLength;
+    const startOffset = textNode === startContainer ? rangeStart : 0;
+    const endOffset = textNode === endContainer ? rangeEnd : textLength;
     const safeStartOffset = Math.max(0, Math.min(textLength, startOffset));
     const safeEndOffset = Math.max(safeStartOffset, Math.min(textLength, endOffset));
 
@@ -317,14 +319,14 @@ function wrapRangeWithAnnotation(document: Document, range: Range, annotation: B
       continue;
     }
 
-    let annotationTextNode = textNode;
-
-    if (safeEndOffset < annotationTextNode.length) {
-      annotationTextNode.splitText(safeEndOffset);
+    // Wrap only base text, including partial ruby bases. Wrapping the ruby element
+    // itself paints behind its readings and propagates underlines into that column.
+    let annotationNode = textNode;
+    if (safeEndOffset < annotationNode.length) {
+      annotationNode.splitText(safeEndOffset);
     }
-
     if (safeStartOffset > 0) {
-      annotationTextNode = annotationTextNode.splitText(safeStartOffset);
+      annotationNode = annotationNode.splitText(safeStartOffset);
     }
 
     const span = document.createElement('span');
@@ -336,13 +338,13 @@ function wrapRangeWithAnnotation(document: Document, range: Range, annotation: B
     span.tabIndex = -1;
     span.style.setProperty('--book-annotation-base', getAnnotationColorValue(annotation.color));
 
-    const parentNode = annotationTextNode.parentNode;
+    const parentNode = annotationNode.parentNode;
     if (!parentNode) {
       continue;
     }
 
-    parentNode.insertBefore(span, annotationTextNode);
-    span.appendChild(annotationTextNode);
+    parentNode.insertBefore(span, annotationNode);
+    span.appendChild(annotationNode);
     spans.push(span);
   }
 
