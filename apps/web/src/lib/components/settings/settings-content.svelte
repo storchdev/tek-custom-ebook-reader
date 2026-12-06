@@ -411,7 +411,7 @@
 
 <div class="settings-page-grid">
   {#if activeSettings === 'Reader'}
-    <div class="lg:col-span-2">
+    <div class="settings-item--wide">
       <SettingsItemGroup title="Theme">
         <ButtonToggleGroup
           options={optionsForTheme}
@@ -431,7 +431,8 @@
         >
           {#if browser}
             <button
-              class="setting-toggle-button m-1 p-2 text-lg"
+              class="setting-toggle-button setting-toggle-button--swatch"
+              title="Add custom theme"
               on:click={() =>
                 dialogManager.dialogs$.next([
                   {
@@ -440,7 +441,7 @@
                   }
                 ])}
             >
-              <Fa icon={faPlus} class="mx-2" />
+              <Fa icon={faPlus} />
               <Ripple />
             </button>
           {/if}

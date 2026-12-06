@@ -150,7 +150,7 @@
 </div>
 
 <div class="{pxScreen} h-full pt-16 xl:pt-14">
-  <div class="max-w-6xl">
+  <div class="settings-page">
     <SettingsContent
       {activeSettings}
       {storageQuota}
