@@ -2,6 +2,7 @@
   import { browser } from '$app/environment';
   import { navigating, page } from '$app/stores';
   import DomainHint from '$lib/components/domain-hint.svelte';
+  import AppSounds from '$lib/components/app-sounds.svelte';
   import LoadingDialog from '$lib/components/loading-dialog.svelte';
   import { basePath, clearConsoleOnReload } from '$lib/data/env';
   import { dialogManager, type Dialog } from '$lib/data/dialog-manager';
@@ -23,6 +24,7 @@
   import { dummyFn, isMobile, isMobile$ } from '$lib/functions/utils';
   import { onDestroy, onMount } from 'svelte';
   import { MetaTags } from 'svelte-meta-tags';
+  import { faBookOpen, faChartLine, faFolderOpen, faGear } from '@fortawesome/free-solid-svg-icons';
   import '../app.scss';
 
   let path = '';
@@ -35,7 +37,12 @@
   let userFontLoadToken = 0;
   let userFontObjectUrls: string[] = [];
 
-  const navigationWarmupRoutes = new Set(['/b', '/manage', '/settings', '/statistics']);
+  const navigationWarmupRoutes = new Map([
+    ['/b', { label: 'Opening book', icon: faBookOpen }],
+    ['/manage', { label: 'Opening library', icon: faFolderOpen }],
+    ['/settings', { label: 'Opening settings', icon: faGear }],
+    ['/statistics', { label: 'Opening statistics', icon: faChartLine }]
+  ]);
 
   $: if (browser) {
     isMobile$.next(isMobile(window));
@@ -218,6 +225,8 @@
 
 <svelte:window bind:online={$isOnline$} />
 
+<AppSounds />
+
 <MetaTags
   title="とく Ebook Reader"
   description="Customized online e-book reader that supports dictionary extensions like Yomitan"
@@ -237,22 +246,28 @@
 <slot />
 
 {#if showNavigationWarmup}
-  <div class="writing-horizontal-tb fixed inset-0 z-50 h-full w-full">
-    <div class="tap-highlight-transparent absolute inset-0 bg-black/[.24]" />
+  <div class="app-navigation-loading writing-horizontal-tb fixed inset-0 z-50 h-full w-full">
+    <div class="tap-highlight-transparent absolute inset-0 bg-black/[.42] backdrop-blur-[3px]" />
     <div
       class="relative top-1/2 left-1/2 inline-block max-w-[80vw] -translate-x-1/2 -translate-y-1/2"
     >
-      <LoadingDialog label="Warming up" />
+      <LoadingDialog {...navigationWarmupRoutes.get(navigationRouteId || '')} />
     </div>
   </div>
 {/if}
 
-{#if dialogs.length > 0}
+{#each dialogs.filter((dialog) => dialog.nativeModal) as dialog}
+  {#if typeof dialog.component !== 'string'}
+    <svelte:component this={dialog.component} {...dialog.props} on:close={closeAllDialogs} />
+  {/if}
+{/each}
+
+{#if dialogs.some((dialog) => !dialog.nativeModal)}
   <div class="writing-horizontal-tb fixed inset-0 z-50 h-full w-full" style:z-index={zIndex}>
     <div
       tabindex="0"
       role="button"
-      class="tap-highlight-transparent absolute inset-0 bg-black/[.32]"
+      class="tap-highlight-transparent absolute inset-0 bg-black/[.42] backdrop-blur-[3px]"
       on:click={() => {
         if (!clickOnCloseDisabled) {
           closeAllDialogs();
@@ -264,7 +279,7 @@
     <div
       class="relative top-1/2 left-1/2 inline-block max-w-[80vw] -translate-x-1/2 -translate-y-1/2"
     >
-      {#each dialogs as dialog}
+      {#each dialogs.filter((dialog) => !dialog.nativeModal) as dialog}
         {#if typeof dialog.component === 'string'}
           {@html dialog.component}
         {:else}

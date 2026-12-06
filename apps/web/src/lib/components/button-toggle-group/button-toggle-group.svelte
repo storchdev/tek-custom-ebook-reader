@@ -28,7 +28,9 @@
   {#each options as option}
     <div class="flex items-center gap-1">
       <button
+        type="button"
         title={option.id}
+        aria-pressed={option.id === selectedOptionId}
         class="setting-toggle-button"
         class:setting-toggle-button--swatch={option.thickBorders}
         class:setting-toggle-button--selected={option.id === selectedOptionId}

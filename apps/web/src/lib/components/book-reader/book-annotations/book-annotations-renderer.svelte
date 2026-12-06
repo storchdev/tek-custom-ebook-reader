@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { shouldDeleteAnnotationFromEditor } from './annotation-editor-keyboard';
   import { BookReaderAvailableKeybind } from '$lib/data/book-reader-keybind';
   import type { BooksDbAnnotation } from '$lib/data/database/books-db/versions/books-db';
   import { bookReaderKeybindMap$ } from '$lib/data/store';
+  import { soundDesign } from '$lib/data/sound-design';
   import { getReaderChromeStyle } from '$lib/functions/reader-typography';
   import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte';
   import Fa from 'svelte-fa';
@@ -14,14 +16,18 @@
   } from '@fortawesome/free-solid-svg-icons';
   import {
     clearAnnotationHighlights,
-    getAnnotationClientRect,
     renderAnnotationHighlights,
     type RenderedAnnotationSpan
   } from './annotation-range';
+  import {
+    getAnnotationAnchorIndex,
+    getAnnotationPopoverPosition,
+    type AnnotationPoint
+  } from './annotation-popover-position';
   import { getAnnotationHighlightKey } from './annotation-index';
   import { getAnnotationColorPurposeLabel, getAnnotationColorValue } from './annotation-colors';
   import { formatAnnotationTimestamp, getAnnotationEditedAt } from './annotation-time';
-  import AnnotationLinkifiedText from './annotation-linkified-text.svelte';
+  import AnnotationMarkdown from './annotation-markdown.svelte';
   import AnnotationSaveReturnIcon from './annotation-save-return-icon.svelte';
   import {
     annotationCommentCollapsedLineCount,
@@ -97,6 +103,17 @@
   let commentHasContentBelow = false;
   let popoverViewportResizeFrame: number | undefined;
   let hoveredAnnotationId = '';
+  let hoverTrigger:
+    | { annotationId: string; span: HTMLSpanElement; point: AnnotationPoint }
+    | undefined;
+  let popoverAnchor:
+    | {
+        annotationId: string;
+        span: HTMLElement;
+        fragmentIndex: number;
+        point?: AnnotationPoint;
+      }
+    | undefined;
   const cleanupBySpan = new WeakMap<HTMLSpanElement, () => void>();
   const draftTextAreaMinHeight = 38;
   const editingPopoverMinHeight = 164;
@@ -169,6 +186,15 @@
   }
 
   $: isEditing = !!activeAnnotation && editingAnnotationId === activeAnnotation.id;
+  $: {
+    const pinnedAnnotationId = isPinned ? activeAnnotation?.id : undefined;
+    for (const { annotation, span } of renderedSpans) {
+      span.classList.toggle(
+        'book-annotation-highlight--pinned',
+        annotation.id === pinnedAnnotationId
+      );
+    }
+  }
   $: if (activeAnnotation && !isEditing) {
     const nextActiveAnnotation = renderedAnnotationIds.has(activeAnnotation.id)
       ? annotationsById.get(activeAnnotation.id)
@@ -300,11 +326,25 @@
       const currentAnnotation = getCurrentAnnotation();
 
       if (currentAnnotation) {
-        queueHoverOpen(currentAnnotation);
+        queueHoverOpen(currentAnnotation, span, { x: event.clientX, y: event.clientY });
+      }
+    };
+    const pointerMove = (event: PointerEvent) => {
+      if (hoverTrigger?.span === span && activeAnnotation?.id !== annotation.id) {
+        hoverTrigger.point = { x: event.clientX, y: event.clientY };
       }
     };
     const pointerLeave = () => clearHoverOpen(annotation);
     const click = (event: MouseEvent) => {
+      // Let the reader's delegated ruby handler reveal hidden furigana.
+      // Hover, keyboard activation, and double-click still open the annotation.
+      if (
+        event.target instanceof Element &&
+        event.target.closest('.book-content--hide-furigana ruby')
+      ) {
+        return;
+      }
+
       const currentAnnotation = getCurrentAnnotation();
 
       if (!currentAnnotation) {
@@ -313,7 +353,7 @@
 
       event.preventDefault();
       event.stopPropagation();
-      void openAnnotation(currentAnnotation, true, span);
+      void openAnnotation(currentAnnotation, true, span, { x: event.clientX, y: event.clientY });
     };
     const doubleClick = (event: MouseEvent) => {
       const currentAnnotation = getCurrentAnnotation();
@@ -324,7 +364,10 @@
 
       event.preventDefault();
       event.stopPropagation();
-      void openAnnotationForEditing(currentAnnotation, span);
+      void openAnnotationForEditing(currentAnnotation, span, {
+        x: event.clientX,
+        y: event.clientY
+      });
     };
     const keydown = (event: KeyboardEvent) => {
       if (event.key !== 'Enter' && event.key !== ' ') {
@@ -343,6 +386,7 @@
 
     span.addEventListener('pointerenter', pointerEnter, false);
     span.addEventListener('pointerleave', pointerLeave, false);
+    span.addEventListener('pointermove', pointerMove, false);
     span.addEventListener('click', click, false);
     span.addEventListener('dblclick', doubleClick, false);
     span.addEventListener('keydown', keydown, false);
@@ -350,6 +394,7 @@
     cleanupBySpan.set(span, () => {
       span.removeEventListener('pointerenter', pointerEnter, false);
       span.removeEventListener('pointerleave', pointerLeave, false);
+      span.removeEventListener('pointermove', pointerMove, false);
       span.removeEventListener('click', click, false);
       span.removeEventListener('dblclick', doubleClick, false);
       span.removeEventListener('keydown', keydown, false);
@@ -364,7 +409,8 @@
   async function openAnnotation(
     annotation: BooksDbAnnotation,
     pinned: boolean,
-    triggerEl?: HTMLElement
+    triggerEl?: HTMLElement,
+    point?: AnnotationPoint
   ) {
     window.clearTimeout(hoverOpenTimer);
 
@@ -394,6 +440,9 @@
     const preserveCommentCanExpand = preserveExpandedState && commentCanExpand;
 
     activeAnnotation = annotation;
+    if (isDifferentAnnotation || !popoverAnchor?.span.isConnected) {
+      popoverAnchor = createPopoverAnchor(annotation.id, triggerEl, point);
+    }
     isPinned = pinned;
     focusReturnEl = pinned ? triggerEl : undefined;
     isCommentExpanded = preserveExpandedState;
@@ -413,6 +462,7 @@
     updateActiveHighlight();
 
     await tick();
+    if (activeAnnotation?.id !== annotation.id) return;
     if (isDifferentAnnotation && commentEl) {
       commentEl.scrollTop = 0;
     }
@@ -426,7 +476,11 @@
     }
   }
 
-  function queueHoverOpen(annotation: BooksDbAnnotation) {
+  function queueHoverOpen(
+    annotation: BooksDbAnnotation,
+    span: HTMLSpanElement,
+    point: AnnotationPoint
+  ) {
     if (!annotationHoverEnabled) {
       return;
     }
@@ -437,10 +491,15 @@
     window.clearTimeout(closeTimer);
     window.clearTimeout(hoverOpenTimer);
 
-    if (isPinned || editingAnnotationId) {
+    if (
+      isPinned ||
+      editingAnnotationId ||
+      (activeAnnotation?.id === annotation.id && popoverReady)
+    ) {
       return;
     }
 
+    hoverTrigger = { annotationId: annotation.id, span, point };
     hoverOpenTimer = window.setTimeout(() => {
       hoverOpenTimer = undefined;
 
@@ -453,7 +512,8 @@
         : undefined;
 
       if (currentAnnotation) {
-        void openAnnotation(currentAnnotation, false);
+        const trigger = hoverTrigger?.annotationId === annotation.id ? hoverTrigger : undefined;
+        void openAnnotation(currentAnnotation, false, trigger?.span, trigger?.point);
       }
     }, getAnnotationHoverDelay());
   }
@@ -467,14 +527,19 @@
 
     if (hoveredAnnotationId === annotation.id) {
       hoveredAnnotationId = '';
+      hoverTrigger = undefined;
       updateActiveHighlight();
     }
 
     scheduleClose();
   }
 
-  async function openAnnotationForEditing(annotation: BooksDbAnnotation, triggerEl?: HTMLElement) {
-    await openAnnotation(annotation, true, triggerEl);
+  async function openAnnotationForEditing(
+    annotation: BooksDbAnnotation,
+    triggerEl?: HTMLElement,
+    point?: AnnotationPoint
+  ) {
+    await openAnnotation(annotation, true, triggerEl, point);
     await editActiveAnnotation();
   }
 
@@ -486,7 +551,14 @@
       return;
     }
 
-    const rect = getAnnotationClientRect(activeAnnotation.id);
+    if (
+      !popoverAnchor?.span.isConnected ||
+      popoverAnchor.annotationId !== activeAnnotation.id ||
+      !popoverAnchor.span.getClientRects()[popoverAnchor.fragmentIndex]
+    ) {
+      popoverAnchor = createPopoverAnchor(activeAnnotation.id, undefined, popoverAnchor?.point);
+    }
+    const rect = popoverAnchor?.span.getClientRects()[popoverAnchor.fragmentIndex];
 
     if (!rect) {
       popoverReady = false;
@@ -498,7 +570,6 @@
     const viewportTop = viewport?.offsetTop || 0;
     const viewportWidth = viewport?.width || window.innerWidth;
     const viewportHeight = viewport?.height || window.innerHeight;
-    const gap = 14;
     const maxWidth = getPopoverMaxWidth(viewportWidth);
     const popoverRect = popoverEl.getBoundingClientRect();
     const { minHeight, maxHeight } = getEditingPopoverSizeBounds(viewportWidth, viewportHeight);
@@ -512,11 +583,19 @@
     const width = nextEditingWidth || (isCommentExpanded && !isEditing ? maxWidth : measuredWidth);
     const fallbackHeight = isEditing && isEditingPopoverManuallySized ? minHeight : 140;
     const height = nextEditingHeight || popoverRect.height || fallbackHeight;
-    const anchorCenterX = rect.left + rect.width / 2;
-    const hasRoomAbove = rect.top - viewportTop > height + gap + 12;
-    const anchoredTop = hasRoomAbove
-      ? rect.top - height - gap
-      : Math.min(viewportTop + viewportHeight - height - 12, rect.bottom + gap);
+    const automaticPosition = getAnnotationPopoverPosition({
+      anchor: rect,
+      viewport: {
+        left: viewportLeft,
+        top: viewportTop,
+        width: viewportWidth,
+        height: viewportHeight
+      },
+      width,
+      height,
+      vertical: getComputedStyle(popoverAnchor!.span).writingMode.startsWith('vertical'),
+      point: popoverAnchor?.point
+    });
     const preservedTop =
       preferredTop ?? (preserveTop && popoverReady ? popoverRect.top : undefined);
     const preservedViewportTop =
@@ -537,7 +616,7 @@
           )
         : preservedViewportTop !== undefined
           ? preservedViewportTop
-          : anchoredTop;
+          : automaticPosition.top;
     const left =
       manualPopoverLeft !== undefined
         ? limitToRange(
@@ -545,11 +624,7 @@
             viewportLeft + viewportWidth - width - 12,
             manualPopoverLeft
           )
-        : limitToRange(
-            viewportLeft + 12,
-            viewportLeft + viewportWidth - width - 12,
-            anchorCenterX - width / 2
-          );
+        : automaticPosition.left;
 
     popoverStyle = [
       getBasePopoverStyle(activeAnnotation, false),
@@ -563,6 +638,37 @@
       nextEditingHeight ? `height: ${nextEditingHeight}px` : ''
     ].join('; ');
     popoverReady = true;
+  }
+
+  function createPopoverAnchor(
+    annotationId: string,
+    trigger?: HTMLElement,
+    point?: AnnotationPoint
+  ) {
+    const spans = trigger
+      ? [trigger]
+      : renderedSpans
+          .filter(({ annotation }) => annotation.id === annotationId)
+          .map(({ span }) => span);
+    const fragments = spans.flatMap((span) =>
+      Array.from(span.getClientRects(), (rect, fragmentIndex) => ({ span, rect, fragmentIndex }))
+    );
+    const viewport = window.visualViewport;
+    const index = getAnnotationAnchorIndex(
+      fragments.map(({ rect }) => rect),
+      {
+        left: viewport?.offsetLeft || 0,
+        top: viewport?.offsetTop || 0,
+        width: viewport?.width || window.innerWidth,
+        height: viewport?.height || window.innerHeight
+      },
+      !!spans[0] && getComputedStyle(spans[0]).writingMode.startsWith('vertical'),
+      point
+    );
+    const fragment = fragments[index];
+    return fragment
+      ? { annotationId, span: fragment.span, fragmentIndex: fragment.fragmentIndex, point }
+      : undefined;
   }
 
   function getPopoverMaxWidth(viewportWidth: number) {
@@ -622,6 +728,8 @@
     window.clearTimeout(closeTimer);
     const returnFocusEl = focusReturnEl;
     focusReturnEl = undefined;
+    popoverAnchor = undefined;
+    hoverTrigger = undefined;
     if (activeAnnotation?.id === initialCommentEditAnnotationId) {
       initialCommentEditAnnotationId = '';
     }
@@ -641,7 +749,11 @@
     document.removeEventListener('pointerdown', closePinnedPopover, true);
 
     if (restoreFocus && returnFocusEl?.isConnected) {
-      void tick().then(() => returnFocusEl.focus({ preventScroll: true }));
+      void tick().then(() => {
+        if (returnFocusEl.isConnected) {
+          returnFocusEl.focus({ preventScroll: true });
+        }
+      });
     }
   }
 
@@ -763,6 +875,7 @@
     }
 
     const isExpanding = !isCommentExpanded;
+    soundDesign.play(isExpanding ? 'click' : 'compact');
     const expansionTop = isExpanding ? popoverEl?.getBoundingClientRect().top : undefined;
     const shouldFocusExpandedControl =
       isExpanding &&
@@ -879,6 +992,12 @@
   function handleDraftCommentKeydown(event: KeyboardEvent) {
     event.stopPropagation();
 
+    if (shouldDeleteAnnotationFromEditor(event)) {
+      event.preventDefault();
+      deleteActiveAnnotation();
+      return;
+    }
+
     if (event.key !== 'Enter' || event.shiftKey || event.isComposing) {
       if (event.key === 'Escape' && !event.isComposing) {
         event.preventDefault();
@@ -894,6 +1013,18 @@
 
   function handleAnnotationCardKeydown(event: KeyboardEvent) {
     if (!activeAnnotation || event.defaultPrevented || event.repeat || event.isComposing) {
+      return;
+    }
+
+    if (
+      isEditing &&
+      event.target instanceof Node &&
+      popoverEl?.contains(event.target) &&
+      shouldDeleteAnnotationFromEditor(event)
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      deleteActiveAnnotation();
       return;
     }
 
@@ -1347,7 +1478,7 @@
     class:book-annotation-card--manual-size={isEditingPopoverManuallySized}
     style={popoverStyle}
     role="dialog"
-    tabindex={isPinned ? -1 : undefined}
+    tabindex="-1"
     aria-modal="false"
     aria-label={isEditing
       ? `Edit ${getAnnotationColorPurposeLabel(activeAnnotation.color)} note`
@@ -1451,8 +1582,9 @@
             <button
               type="button"
               class="book-annotation-card-editor-action book-annotation-card-editor-action--danger"
-              title="Delete annotation"
+              title="Delete annotation (Delete)"
               aria-label="Delete annotation"
+              aria-keyshortcuts="Delete"
               on:click|stopPropagation={deleteActiveAnnotation}
             >
               <Fa icon={faTrash} />
@@ -1495,7 +1627,7 @@
             on:scroll={updateCommentScrollEdges}
             on:keydown={handleCommentKeydown}
           >
-            <AnnotationLinkifiedText text={activeAnnotation.comment} />
+            <AnnotationMarkdown text={activeAnnotation.comment} />
           </div>
         </div>
         {#if commentCanExpand || commentCanExpandBeforeMeasurement}
@@ -1504,6 +1636,7 @@
             type="button"
             class="book-annotation-card-expand"
             aria-expanded={isCommentExpanded}
+            data-sound="none"
             aria-controls={`annotation-comment-${activeAnnotation.id}`}
             aria-keyshortcuts="S"
             title={`${isCommentExpanded ? 'Show less' : 'Show more'} (S)`}
@@ -1538,55 +1671,81 @@
 <style lang="scss">
   :global(.book-annotation-highlight) {
     --book-annotation-base: #f5c84b;
+    --book-annotation-fill: color-mix(in srgb, var(--book-annotation-base) 44%, transparent);
+    // Settings → Highlight Style → Full (default): fill the whole line box.
+    --book-annotation-rest-size: 100% 100%;
+    --book-annotation-focus-size: 100% 100%;
     border-radius: 0.18em;
-    background: color-mix(in srgb, var(--book-annotation-base) 44%, transparent);
+    background-image: linear-gradient(var(--book-annotation-fill), var(--book-annotation-fill));
+    background-size: var(--book-annotation-rest-size);
+    background-position: center;
+    background-repeat: no-repeat;
     box-decoration-break: clone;
     -webkit-box-decoration-break: clone;
     cursor: pointer;
-    margin: 0 -0.02em;
-    outline: none;
-    padding: 0 0.02em;
-    transition:
-      background-color 140ms ease,
-      box-shadow 140ms ease,
-      filter 140ms ease;
+    transition: background-size var(--book-content-hover-focus-exit-duration, 300ms) ease;
   }
 
   :global(.book-annotation-highlight:hover),
+  :global(.book-annotation-highlight:focus-visible),
+  :global(.book-annotation-highlight--active),
+  :global(.book-annotation-highlight--arrival),
+  :global(.book-annotation-highlight--hovered) {
+    background-size: var(--book-annotation-focus-size);
+    transition-duration: var(--book-content-hover-focus-enter-duration, 140ms);
+  }
+
   :global(.book-annotation-highlight:focus-visible) {
-    background: color-mix(in srgb, var(--book-annotation-base) 64%, transparent);
-    filter: saturate(1.06);
+    outline: none;
   }
 
-  /* Settings → Highlight Style → Marker: a stripe over the lower part (horizontal text) */
-  :global(.ttu-highlight-marker .book-content--writing-horizontal-rl .book-annotation-highlight) {
-    background: linear-gradient(
-      to top,
-      color-mix(in srgb, var(--book-annotation-base) 44%, transparent) 0 62%,
-      transparent 62%
-    );
-  }
-
-  :global(
-    .ttu-highlight-marker .book-content--writing-horizontal-rl .book-annotation-highlight:hover
-  ),
-  :global(
-    .ttu-highlight-marker
-      .book-content--writing-horizontal-rl
-      .book-annotation-highlight:focus-visible
-  ) {
-    background: linear-gradient(
-      to top,
-      color-mix(in srgb, var(--book-annotation-base) 64%, transparent) 0 62%,
-      transparent 62%
-    );
-  }
-
+  :global(.book-annotation-highlight:hover),
+  :global(.book-annotation-highlight:focus-visible),
   :global(.book-annotation-highlight--active),
   :global(.book-annotation-highlight--hovered) {
-    box-shadow:
-      0 0 0 2px color-mix(in srgb, var(--book-annotation-base) 72%, transparent),
-      0 8px 24px color-mix(in srgb, var(--book-annotation-base) 22%, transparent);
+    --book-annotation-fill: color-mix(in srgb, var(--book-annotation-base) 64%, transparent);
+  }
+
+  // Settings → Highlight Style → Marker: paint only a font-sized band within each fragment.
+  :global(.ttu-highlight-marker .book-annotation-highlight) {
+    --book-annotation-rest-size: 100% 0.65em;
+    --book-annotation-focus-size: 100% 0.74em;
+    border-radius: 0;
+    background-position: center bottom 0.14em;
+  }
+
+  :global(.ttu-highlight-marker .book-content--writing-vertical-rl .book-annotation-highlight) {
+    --book-annotation-rest-size: 0.65em 100%;
+    --book-annotation-focus-size: 0.74em 100%;
+    background-position: right 0.14em center;
+  }
+
+  :global(.book-annotation-highlight--pinned),
+  :global(.book-annotation-highlight--arrival) {
+    text-decoration-line: underline;
+    text-decoration-color: color-mix(in srgb, currentColor 65%, transparent);
+    text-decoration-thickness: 0.08em;
+    text-underline-offset: 0.16em;
+  }
+
+  :global(.book-annotation-highlight--arrival:not(.book-annotation-highlight--pinned)) {
+    animation: annotation-arrival var(--book-annotation-arrival-duration, 2400ms) ease-out forwards;
+  }
+
+  @keyframes annotation-arrival {
+    0%,
+    65% {
+      text-decoration-color: color-mix(in srgb, currentColor 65%, transparent);
+    }
+
+    100% {
+      text-decoration-color: transparent;
+    }
+  }
+
+  :global(.book-content--writing-vertical-rl .book-annotation-highlight) {
+    // Furigana sits to the right of vertical Japanese text. Keep the underline left.
+    text-underline-position: under left;
   }
 
   .book-annotation-card {
@@ -1811,7 +1970,7 @@
   .book-annotation-card-comment {
     margin: 0;
     overflow-wrap: anywhere;
-    white-space: pre-wrap;
+    white-space: normal;
     font-size: var(--reader-reading-font-size);
     font-weight: 400;
     line-height: 1.5;
@@ -2011,7 +2170,7 @@
 
   .book-annotation-card-textarea::selection {
     background: var(--app-accent);
-    color: #ffffff;
+    color: var(--app-accent-contrast);
   }
 
   .book-annotation-card-editor-actions {
@@ -2142,13 +2301,13 @@
   .book-annotation-card-editor-action--primary {
     min-width: 4.6rem;
     background: var(--app-accent);
-    color: #ffffff;
+    color: var(--app-accent-contrast);
   }
 
   .book-annotation-card-editor-action--primary:hover,
   .book-annotation-card-editor-action--primary:focus-visible {
-    background: color-mix(in srgb, var(--app-accent) 88%, #000000);
-    color: #ffffff;
+    background: var(--app-accent-strong);
+    color: var(--app-accent-contrast);
   }
 
   .book-annotation-card-editor-action--danger {
@@ -2181,6 +2340,10 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
+    :global(.book-annotation-highlight--arrival:not(.book-annotation-highlight--pinned)) {
+      animation: none;
+    }
+
     :global(.book-annotation-highlight),
     .book-annotation-card,
     .book-annotation-card-action,
@@ -2198,6 +2361,7 @@
       border-color: Highlight;
     }
 
+    :global(.book-annotation-highlight:focus-visible),
     .book-annotation-card:focus-visible,
     .book-annotation-card-action:focus-visible,
     .book-annotation-card-comment:focus-visible,

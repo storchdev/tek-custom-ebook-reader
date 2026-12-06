@@ -11,16 +11,36 @@ import {
   type SectionWithProgress
 } from '$lib/components/book-reader/book-toc/book-toc';
 import { PaginationTransitionMode } from '$lib/data/pagination-transition-mode';
+import { setReaderAnimatedScrollPosition } from '$lib/functions/reader-viewport';
+import { transitionReaderNavigation } from '$lib/functions/reader-navigation-transition';
+import { logger } from '$lib/data/logger';
+import { soundDesign } from '$lib/data/sound-design';
 import type { PageManager } from '../types';
+import { silentPageMotion, type PageMotionSound } from '$lib/functions/page-motion-sound';
+import { getGlideRemainingSeconds } from '$lib/functions/reader-glide-timing';
 
 export class PageManagerPaginated implements PageManager {
+  private destroyed = false;
+
   private animationFrame: number | undefined;
 
   private animationTargetPos: number | undefined;
 
+  private animationVelocity = 0;
+
+  private animationScrollSize: number | undefined;
+
+  private animationIsUser = false;
+  private animationSound: PageMotionSound | undefined;
+  private animationSoundSpan = 1;
+  private animationSoundProgress = 0;
+  private sectionSound: PageMotionSound | undefined;
+
   private sectionTransitionIndex: number | undefined;
 
   private sectionTransitionSubscription: Subscription | undefined;
+
+  private sectionTransitionResolve: (() => void) | undefined;
 
   private trailingBlankSpace = 0;
 
@@ -40,7 +60,9 @@ export class PageManagerPaginated implements PageManager {
     private verticalMode: boolean,
     private transitionMode: PaginationTransitionMode,
     private pageChange$: Subject<boolean>,
-    private sectionRenderComplete$: Subject<number>
+    private sectionRenderComplete$: Subject<number>,
+    private pageBleed = 0,
+    private motionEl = contentEl
   ) {
     this.clearTrailingBlankSpace();
     this.clearContentTransform();
@@ -109,10 +131,14 @@ export class PageManagerPaginated implements PageManager {
   }
 
   scrollToBookmarkPosition(scrollPos: number, isUser: boolean) {
-    this.scrollToColumn(scrollPos, isUser);
+    this.jumpTo(this.snapToColumnStart(scrollPos), isUser);
   }
 
-  scrollToColumn(scrollPos: number, isUser: boolean) {
+  scrollToColumn(scrollPos: number, isUser: boolean, options?: { animate?: boolean }) {
+    if (options?.animate === false) {
+      this.jumpTo(this.snapToColumnStart(scrollPos), isUser);
+      return;
+    }
     const scrollSizeProp = this.verticalMode ? 'scrollHeight' : 'scrollWidth';
     const viewportSize = this.verticalMode ? this.height : this.width;
     this.moveToPos(
@@ -133,8 +159,17 @@ export class PageManagerPaginated implements PageManager {
     return this.snapToColumnStart(currentPosition);
   }
 
-  beginSectionTransition(index: number) {
-    this.cancelAnimation();
+  getSectionIndexById(sectionId: string) {
+    return this.sectionIds.indexOf(sectionId);
+  }
+
+  getLastBookmarkPosition() {
+    const scrollSizeProp = this.verticalMode ? 'scrollHeight' : 'scrollWidth';
+    return this.getLastScrollPos(this.getMeasuredScrollSize(scrollSizeProp), this.getColumnPitch());
+  }
+
+  beginSectionTransition(index: number, releaseSound = false) {
+    this.cancelAnimation(releaseSound);
     this.clearSectionTransitionSubscription();
     this.clearTrailingBlankSpace();
     this.clearContentTransform();
@@ -152,6 +187,9 @@ export class PageManagerPaginated implements PageManager {
   }
 
   destroy() {
+    this.destroyed = true;
+    this.sectionSound?.cancel();
+    this.sectionSound = undefined;
     this.cancelAnimation();
     this.clearSectionTransitionSubscription();
     this.clearTrailingBlankSpace();
@@ -171,7 +209,7 @@ export class PageManagerPaginated implements PageManager {
   }
 
   private flipBy(offset: number, multiplier: 1 | -1, boundaryOffset = offset) {
-    if (this.sectionTransitionIndex !== undefined) {
+    if (this.destroyed || this.sectionTransitionIndex !== undefined) {
       return;
     }
 
@@ -216,60 +254,97 @@ export class PageManagerPaginated implements PageManager {
     const nextPage = this.sectionIndex$.getValue() - 1;
     if (nextPage < 0) return false;
 
-    this.beginSectionTransition(nextPage);
-    this.sectionTransitionSubscription = this.updateSectionIndex(nextPage).subscribe({
-      next: () => {
-        const scrollSize = this.scrollEl[scrollSizeProp];
-        // Boundaries must use the newly rendered section's real scroll size.
+    this.changeSection(
+      nextPage,
+      () => {
+        const scrollSize = this.getMeasuredScrollSize(scrollSizeProp);
         this.jumpToPos(this.getLastScrollPos(scrollSize, offset), scrollSize, viewportSize, isUser);
-        this.completeSectionTransition(nextPage);
       },
-      error: () => {
-        this.completeSectionTransition(nextPage);
-        this.clearSectionTransitionSubscription();
-      },
-      complete: () => {
-        this.clearSectionTransitionSubscription();
-      }
-    });
+      isUser
+    );
     return true;
   }
 
-  private nextSection(isUser: boolean) {
+  nextSection(isUser = true) {
+    if (this.destroyed || this.sectionTransitionIndex !== undefined) return false;
     const nextPage = this.sectionIndex$.getValue() + 1;
     if (nextPage >= this.sectionIds.length) return false;
 
-    this.beginSectionTransition(nextPage);
-    this.sectionTransitionSubscription = this.updateSectionIndex(nextPage).subscribe({
-      next: () => {
+    this.changeSection(
+      nextPage,
+      () => {
         const scrollSizeProp = this.verticalMode ? 'scrollHeight' : 'scrollWidth';
         const viewportSize = this.verticalMode ? this.height : this.width;
-
-        // Boundaries must use the newly rendered section's real scroll size.
         this.jumpToPos(0, this.getMeasuredScrollSize(scrollSizeProp), viewportSize, isUser);
         this.updateSectionData(this.sectionIds[nextPage - 1], 100, false);
         this.updateSectionData(this.sectionIds[nextPage], 0);
-        this.completeSectionTransition(nextPage);
       },
-      error: () => {
-        this.completeSectionTransition(nextPage);
-        this.clearSectionTransitionSubscription();
-      },
-      complete: () => {
-        this.clearSectionTransitionSubscription();
-      }
-    });
+      isUser
+    );
     return true;
+  }
+
+  private changeSection(index: number, positionDestination: () => void, isUser: boolean) {
+    const direction = index < this.sectionIndex$.getValue() ? -1 : 1;
+    this.sectionTransitionIndex = index;
+    const update = () =>
+      new Promise<void>((resolve, reject) => {
+        if (this.destroyed) {
+          resolve();
+          return;
+        }
+        this.beginSectionTransition(index, isUser);
+        this.sectionTransitionResolve = resolve;
+        this.sectionTransitionSubscription = this.updateSectionIndex(index).subscribe({
+          next: () => {
+            try {
+              positionDestination();
+              this.completeSectionTransition(index);
+              resolve();
+            } catch (error) {
+              reject(error);
+            }
+          },
+          error: reject,
+          complete: () => this.clearSectionTransitionSubscription()
+        });
+      });
+
+    const navigation =
+      this.transitionMode === PaginationTransitionMode.Glide
+        ? transitionReaderNavigation(update, {
+            kind: 'section',
+            direction,
+            vertical: this.verticalMode,
+            onMotion: isUser
+              ? () => {
+                  if (this.destroyed) return silentPageMotion;
+                  this.sectionSound = soundDesign.beginPageMotion();
+                  return this.sectionSound;
+                }
+              : undefined,
+            onInstant: () => {
+              if (isUser && !this.destroyed) soundDesign.play('page');
+            }
+          })
+        : update().then(() => {
+            if (isUser && !this.destroyed) soundDesign.play('page');
+          });
+    void navigation.catch((error) => {
+      this.completeSectionTransition(index);
+      this.clearSectionTransitionSubscription();
+      logger.error(`Failed to change reading section: ${error}`);
+    });
   }
 
   private moveToPos(pos: number, scrollSize: number, viewportSize: number, isUser: boolean) {
     const targetPos = Math.max(0, pos);
-
     if (this.transitionMode === PaginationTransitionMode.Glide) {
       this.animateToPos(targetPos, scrollSize, viewportSize, isUser);
       return;
     }
 
+    if (isUser && targetPos !== this.virtualScrollPos$.getValue()) soundDesign.play('page');
     this.jumpToPos(targetPos, scrollSize, viewportSize, isUser);
   }
 
@@ -293,35 +368,82 @@ export class PageManagerPaginated implements PageManager {
         window.matchMedia('(prefers-reduced-motion: reduce)').matches)
     ) {
       this.jumpToPos(pos, scrollSize, viewportSize, isUser);
+      if (isUser && distance >= 1) soundDesign.play('page');
       return;
     }
 
-    this.cancelAnimation();
     this.animationTargetPos = pos;
+    this.animationIsUser = isUser;
+    if (!isUser) {
+      this.animationSound?.cancel();
+      this.animationSound = undefined;
+    }
+    this.animationScrollSize = scrollSize;
+    // Keep the audio phase continuous when a running spring gets a new target.
+    this.animationSoundSpan = distance / Math.max(0.001, 1 - this.animationSoundProgress);
+    // Reserve the final extent once, before any animation frames run.
+    this.setTrailingBlankSpace(
+      Math.max(0, Math.ceil(Math.max(start, pos) + viewportSize - scrollSize)),
+      scrollSize
+    );
 
-    const startedAt = performance.now();
-    const duration = Math.min(360, Math.max(180, distance * 0.35));
+    // Retarget the running spring without losing its position or velocity.
+    if (this.animationFrame !== undefined) return;
+
+    const nativeStart = this.scrollEl[this.verticalMode ? 'scrollTop' : 'scrollLeft'];
+    let previousTimestamp = performance.now();
+    this.motionEl.style.willChange = 'transform';
 
     const animate = (timestamp: number) => {
-      const elapsed = Math.min(1, (timestamp - startedAt) / duration);
-      const eased = 1 - Math.pow(1 - elapsed, 3);
-      const nextPos = start + (pos - start) * eased;
+      const elapsed = Math.max(0, (timestamp - previousTimestamp) / 1000);
+      previousTimestamp = timestamp;
+      const target = this.animationTargetPos!;
+      const displacement = this.virtualScrollPos$.getValue() - target;
+      const stiffness = 18;
+      const decay = Math.exp(-stiffness * elapsed);
+      const coefficient = this.animationVelocity + stiffness * displacement;
+      // Exact critically damped motion stays stable even when a frame is missed.
+      const nextPos = Math.max(0, target + (displacement + coefficient * elapsed) * decay);
+      this.animationVelocity = (this.animationVelocity - stiffness * coefficient * elapsed) * decay;
 
-      this.setVisualPos(nextPos, scrollSize, viewportSize);
-
-      if (elapsed < 1) {
+      if (Math.abs(nextPos - target) > 0.25 || Math.abs(this.animationVelocity) > 8) {
+        const offset = nativeStart - nextPos;
+        this.motionEl.style.transform = this.verticalMode
+          ? `translate3d(0, ${offset}px, 0)`
+          : `translate3d(${offset}px, 0, 0)`;
+        this.virtualScrollPos$.next(nextPos);
+        setReaderAnimatedScrollPosition(this.scrollEl, nextPos);
+        this.animationSoundProgress = Math.min(
+          1,
+          Math.max(0, 1 - Math.abs(target - nextPos) / this.animationSoundSpan)
+        );
+        if (this.animationIsUser) {
+          this.animationSound ??= soundDesign.beginPageMotion();
+          this.animationSound.update(
+            this.animationSoundProgress,
+            this.animationVelocity / viewportSize,
+            this.animationVelocity < 0 ? -1 : 1,
+            getGlideRemainingSeconds(nextPos - target, this.animationVelocity, stiffness)
+          );
+        }
         this.animationFrame = requestAnimationFrame(animate);
         return;
       }
 
       this.animationFrame = undefined;
       this.animationTargetPos = undefined;
-      this.setVisualPos(pos, scrollSize, viewportSize);
+      this.animationVelocity = 0;
+      this.animationScrollSize = undefined;
+      // Commit native scrolling once, removing the temporary layer in the same frame.
+      this.setVisualPos(target, scrollSize, viewportSize);
+      this.animationSound?.finish();
+      this.animationSound = undefined;
+      this.animationSoundProgress = 0;
       this.updateSectionData(
         this.sectionIds[this.sectionIndex$.getValue()],
-        this.getProgressPercentage(pos, scrollSize)
+        this.getProgressPercentage(target, scrollSize)
       );
-      this.pageChange$.next(isUser);
+      this.pageChange$.next(this.animationIsUser);
     };
 
     this.animationFrame = requestAnimationFrame(animate);
@@ -375,6 +497,12 @@ export class PageManagerPaginated implements PageManager {
   }
 
   private getMeasuredScrollSize(scrollSizeProp: 'scrollWidth' | 'scrollHeight') {
+    if (this.animationScrollSize !== undefined) return this.animationScrollSize;
+    if (this.pageBleed) {
+      // The surrounding window is wider than the logical page. Measure only text.
+      return this.contentEl[scrollSizeProp];
+    }
+
     return Math.max(0, this.scrollEl[scrollSizeProp] - this.trailingBlankSpace);
   }
 
@@ -401,34 +529,40 @@ export class PageManagerPaginated implements PageManager {
     return Math.max(0, scrollValue);
   }
 
-  private cancelAnimation() {
+  private cancelAnimation(releaseSound = false) {
+    if (releaseSound) this.animationSound?.finish();
+    else this.animationSound?.cancel();
+    this.animationSound = undefined;
+    this.animationSoundProgress = 0;
     if (this.animationFrame !== undefined) {
       cancelAnimationFrame(this.animationFrame);
     }
 
     this.animationFrame = undefined;
     this.animationTargetPos = undefined;
+    this.animationVelocity = 0;
+    this.animationScrollSize = undefined;
   }
 
   private clearSectionTransitionSubscription() {
     this.sectionTransitionSubscription?.unsubscribe();
     this.sectionTransitionSubscription = undefined;
+    this.sectionTransitionResolve?.();
+    this.sectionTransitionResolve = undefined;
   }
 
   private clearContentTransform() {
-    if (!this.contentEl.style.transform) {
-      return;
-    }
-
-    this.contentEl.style.removeProperty('transform');
+    if (this.motionEl.style.transform) this.motionEl.style.removeProperty('transform');
+    if (this.motionEl.style.willChange) this.motionEl.style.removeProperty('will-change');
+    setReaderAnimatedScrollPosition(this.scrollEl, undefined);
   }
 
   private setTrailingBlankSpace(size: number, scrollSize: number) {
     const nextSize = Math.max(0, size);
     this.trailingBlankSpace = nextSize;
-    const extent = Math.ceil(scrollSize + nextSize);
+    const extent = Math.ceil(scrollSize + nextSize + this.pageBleed * 2);
 
-    if (nextSize) {
+    if (nextSize || (this.pageBleed && scrollSize)) {
       this.trailingBlankEl.style.width = this.verticalMode ? '1px' : `${extent}px`;
       this.trailingBlankEl.style.height = this.verticalMode ? `${extent}px` : '1px';
       return;
@@ -471,11 +605,13 @@ export class PageManagerPaginated implements PageManager {
     if (!ref || !this.sectionData.has(ref)) return;
 
     const sections = [...this.sectionData.values()];
+    const currentReference = this.sectionIds[this.sectionIndex$.getValue()];
     let currentRefSeen = false;
 
     sections.forEach((section) => {
       const entry = this.sectionData.get(section.reference) as SectionWithProgress;
       const isCurrentRef = section.reference === ref;
+      entry.isCurrent = section.reference === currentReference;
 
       if (isCurrentRef) {
         entry.progress = progress;

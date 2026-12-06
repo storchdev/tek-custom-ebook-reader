@@ -92,7 +92,21 @@ export class SectionCharacterStatsCalculator {
   }
 
   getSectionIndexByCharCount(charCount: number) {
-    return binarySearchNoNegative(this.sectionAccCharCounts, charCount) + 1;
+    // At 100%, the destination is the final section, not an unrenderable index past it.
+    return Math.max(
+      0,
+      Math.min(
+        this.sectionAccCharCounts.length - 1,
+        binarySearchNoNegative(this.sectionAccCharCounts, charCount) + 1
+      )
+    );
+  }
+
+  isCurrentSectionEnd(charCount: number) {
+    return (
+      charCount === this.sectionAccCharCounts[this.sectionIndex] &&
+      charCount > this.getSectionStartCount()
+    );
   }
 
   getScrollPosByCharCount(charCount: number) {
@@ -122,8 +136,7 @@ export class SectionCharacterStatsCalculator {
     return formatPos(screenPos, this.calculator.direction);
   }
 
-  checkBookmarkOnScreen(charCount: number) {
-    const scrollPos = this.getScrollPosByCharCount(charCount);
+  checkBookmarkOnScreen(charCount: number, scrollPos = this.getScrollPosByCharCount(charCount)) {
     const virtualPos = this.virtualScrollPos$.getValue();
 
     if (scrollPos !== -1 && scrollPos === virtualPos && this.calculator) {

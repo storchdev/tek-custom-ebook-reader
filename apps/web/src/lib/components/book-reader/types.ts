@@ -27,7 +27,7 @@ export interface BookmarkManager {
   scrollToBookmark: (
     bookmarkData: BooksDbBookmarkData,
     customReadingPointScrollOffset?: number
-  ) => void;
+  ) => void | Promise<void>;
 }
 
 export interface PageManager {
@@ -37,7 +37,7 @@ export interface PageManager {
 
   scrollTo: (pos: number, isUser: boolean) => void;
 
-  scrollToColumn: (pos: number, isUser: boolean) => void;
+  scrollToColumn: (pos: number, isUser: boolean, options?: { animate?: boolean }) => void;
 
   updateSectionDataByOffset: (offset: number) => void;
 }

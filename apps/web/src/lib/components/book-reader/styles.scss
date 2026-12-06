@@ -8,12 +8,12 @@
   --book-content-hover-focus-exit-duration: 300ms;
   --book-content-link-color: color-mix(
     in srgb,
-    var(--app-accent, #1c6ed0) 72%,
+    var(--app-accent, var(--font-color)) 72%,
     var(--reader-page-text, currentColor) 28%
   );
   --book-content-link-visited-color: color-mix(
     in srgb,
-    var(--app-accent-strong, var(--app-accent, #1c6ed0)) 54%,
+    var(--app-accent-strong, var(--app-accent, var(--font-color))) 54%,
     var(--reader-page-text, currentColor) 46%
   );
 }
@@ -65,9 +65,13 @@
   }
 
   :global(rt),
-  :global(rp) {
-    user-select: none;
-    -webkit-user-select: none;
+  :global(rt *),
+  :global(rp),
+  :global(rp *),
+  :global(rtc),
+  :global(rtc *) {
+    user-select: none !important;
+    -webkit-user-select: none !important;
   }
 
   :global(p),
@@ -90,35 +94,8 @@
     transition: opacity var(--book-content-hover-focus-exit-duration) ease;
   }
 
-  &.book-content--hover-focus-dim {
-    :global(p),
-    :global(.para),
-    :global(.reader-paragraph),
-    :global(li),
-    :global(blockquote),
-    :global(dd),
-    :global(dt),
-    :global(figcaption),
-    :global(h1),
-    :global(h2),
-    :global(h3),
-    :global(h4),
-    :global(h5),
-    :global(h6),
-    :global(pre),
-    :global(td),
-    :global(th) {
-      opacity: var(--book-content-hover-focus-dim-opacity, 0.15);
-      transition-duration: var(--book-content-hover-focus-enter-duration);
-    }
-
-    :global(.book-content__hover-focus-active),
-    :global(.book-content__hover-focus-active *),
-    :global(.book-content__reference-target-active),
-    :global(.book-content__reference-target-active *) {
-      opacity: 1 !important;
-    }
-  }
+  // The action adds hover-focus classes at runtime. Their rules live in app.scss
+  // so Svelte does not discard them as unused component selectors.
 
   :global(.book-content__reference-target-active) {
     border-radius: 0.25rem;

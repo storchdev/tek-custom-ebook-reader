@@ -46,6 +46,8 @@ import { handleErrorDuringReplication } from '$lib/functions/replication/error-h
 import { iffBrowser } from '$lib/functions/rxjs/iff-browser';
 import { logger } from '$lib/data/logger';
 import pLimit from 'p-limit';
+import { resolveBookLanguage } from '$lib/functions/book-language/resolve-book-language';
+import { clearBookCompletion } from './reading-state';
 import { replicationProgress$ } from '$lib/functions/replication/replication-progress';
 import { setStorageSourceDefault } from '$lib/data/storage/storage-source-manager';
 import { storageSource$ } from '$lib/data/storage/storage-view';
@@ -118,6 +120,8 @@ export class DatabaseService {
   bookmarksChanged$ = new Subject<void>();
 
   annotationsChanged$ = new Subject<number>();
+
+  statisticsChanged$ = new Subject<void>();
 
   annotationCounts$ = this.annotationsChanged$.pipe(
     startWith(0),
@@ -241,6 +245,7 @@ export class DatabaseService {
     skipTimestampFallback = true,
     removeStorageContext = true
   ) {
+    data = await resolveBookLanguage(data, document);
     const db = await this.db;
 
     let dataId: number;
@@ -643,6 +648,23 @@ export class DatabaseService {
     return db.getFromIndex('statistic', 'completedBook', [1, bookTitle]);
   }
 
+  async markBookUnfinished(bookTitle: string, restartBookmark?: BooksDbBookmarkData) {
+    const changed = await clearBookCompletion(await this.db, bookTitle, restartBookmark);
+    this.statisticsChanged$.next();
+    if (restartBookmark) this.bookmarksChanged$.next();
+    return changed;
+  }
+
+  async getCompletedBookTitles() {
+    const db = await this.db;
+    const completed = await db.getAllFromIndex(
+      'statistic',
+      'completedBook',
+      IDBKeyRange.bound([1], [1, []])
+    );
+    return new Set(completed.map((entry) => entry.title));
+  }
+
   async getStatisticsForTimeWindow(startDate: string, endDate: string) {
     const db = await this.db;
 
@@ -742,6 +764,7 @@ export class DatabaseService {
 
       await Promise.all(tasks);
       await tx.done;
+      this.statisticsChanged$.next();
     } catch (error: any) {
       try {
         tx.abort();
@@ -775,6 +798,7 @@ export class DatabaseService {
     };
 
     await db.put('statistic', existingStatistic);
+    this.statisticsChanged$.next();
   }
 
   async clearZombieStatistics() {
@@ -867,6 +891,7 @@ export class DatabaseService {
 
       await Promise.all(tasks);
       await tx.done;
+      this.statisticsChanged$.next();
     } catch (error: any) {
       try {
         tx.abort();
@@ -969,6 +994,7 @@ export class DatabaseService {
 
       await Promise.all(tasks);
       await tx.done;
+      this.statisticsChanged$.next();
     } catch (error: any) {
       try {
         tx.abort();

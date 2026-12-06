@@ -11,6 +11,7 @@
     share,
     shareReplay,
     startWith,
+    switchMap,
     Subject,
     tap
   } from 'rxjs';
@@ -22,7 +23,8 @@
   } from '$lib/data/database/books-db/versions/books-db';
   import type { Section } from '$lib/data/database/books-db/versions/v3/books-db-v3';
   import type { FuriganaStyle } from '$lib/data/furigana-style';
-  import type { PaginationTransitionMode } from '$lib/data/pagination-transition-mode';
+  import { PaginationTransitionMode } from '$lib/data/pagination-transition-mode';
+  import { getGlidePageSize } from '$lib/functions/reader-viewport';
   import { BookReaderAvailableKeybind } from '$lib/data/book-reader-keybind';
   import { ViewMode } from '$lib/data/view-mode';
   import {
@@ -129,8 +131,6 @@
   export let secondDimensionMaxValue: number;
 
   export let firstDimensionMargin: number;
-
-  export let bottomChromeClearance = 0;
 
   export let autoPositionOnResize: boolean;
 
@@ -256,8 +256,8 @@
   }
   $: readerContainerStyle = [
     readerChromeStyle,
-    'padding-top: 2.375rem',
-    `padding-bottom: calc(2rem + ${bottomChromeClearance}px)`
+    'padding-top: 3.5rem',
+    'padding-bottom: calc(var(--reader-footer-clearance) + env(safe-area-inset-bottom))'
   ].join('; ');
 
   $: syncWakeLock($enableReaderWakeLock$, visibilityState);
@@ -310,20 +310,22 @@
         hideSpoilerImage,
         navigator.standalone || window.matchMedia('(display-mode: fullscreen)').matches
       );
-      return contentEl$.pipe(mergeMap((contentEl) => reactiveElementsFn(contentEl)));
+      return contentEl$.pipe(switchMap((contentEl) => reactiveElementsFn(contentEl)));
     }),
     reduceToEmptyString()
   );
 
   const imageLoadingState$ = contentEl$.pipe(
-    mergeMap((contentEl) => imageLoadingState(contentEl)),
+    switchMap((contentEl) => imageLoadingState(contentEl)),
     share()
   );
 
   const blurListener$ = contentEl$.pipe(
     tap((contentEl) => {
       mutationObserver.disconnect();
-      mutationObserver.observe(contentEl, { attributes: true });
+      mutationObserver.observe(contentEl.closest('.book-content') || contentEl, {
+        attributes: true
+      });
     }),
     reduceToEmptyString()
   );
@@ -335,9 +337,21 @@
     reduceToEmptyString()
   );
 
-  $: width$.next(width);
+  // Mode and page-size settings also change how much room the page can use.
+  $: viewportLayout = {
+    width,
+    height,
+    viewMode,
+    verticalMode,
+    paginationTransitionMode,
+    secondDimensionMaxValue,
+    heightModifer
+  };
 
-  $: height$.next(height);
+  $: {
+    width$.next(viewportLayout.width);
+    height$.next(viewportLayout.height);
+  }
 
   $: if (htmlContent !== footnotePreviewHtmlContent) {
     footnotePreviewHtmlContent = htmlContent;
@@ -346,15 +360,27 @@
   }
 
   function getAdjustedWidth(widthValue: number) {
-    if (ViewMode.Paginated === viewMode && !verticalMode && secondDimensionMaxValue) {
-      return Math.min(secondDimensionMaxValue, widthValue);
+    if (ViewMode.Paginated === viewMode && !verticalMode) {
+      const pageWidth = secondDimensionMaxValue
+        ? Math.min(secondDimensionMaxValue, widthValue)
+        : widthValue;
+
+      return paginationTransitionMode === PaginationTransitionMode.Glide
+        ? getGlidePageSize(widthValue, pageWidth)
+        : pageWidth;
     }
     return widthValue;
   }
 
   function getAdjustedHeight(heightValue: number) {
-    if (ViewMode.Paginated === viewMode && verticalMode && secondDimensionMaxValue) {
-      return Math.min(secondDimensionMaxValue, heightValue);
+    if (ViewMode.Paginated === viewMode && verticalMode) {
+      const pageHeight = secondDimensionMaxValue
+        ? Math.min(secondDimensionMaxValue, heightValue)
+        : heightValue;
+
+      return paginationTransitionMode === PaginationTransitionMode.Glide
+        ? getGlidePageSize(heightValue, pageHeight)
+        : pageHeight;
     }
     return heightValue;
   }
@@ -823,7 +849,8 @@
 {/if}
 <div
   bind:this={$containerEl$}
-  class={pxReader}
+  class="reader-content {pxReader}"
+  class:reader-content--paginated={viewMode === ViewMode.Paginated}
   style={readerContainerStyle}
   use:hoverFocus={$hoverFocusEnabled$}
 >
@@ -1008,6 +1035,18 @@
 <svelte:window on:scroll={handleFootnoteNavigationScroll} />
 
 <style lang="scss">
+  .reader-content {
+    // Reserve the expanded footer's space even when its controls are hidden.
+    --reader-footer-clearance: 3.5rem;
+  }
+
+  .reader-content--paginated {
+    // Extension dialogs can scroll the document when taking focus before they
+    // finish positioning. Keep the page anchored while its own scroller navigates.
+    position: fixed;
+    inset: 0;
+  }
+
   .book-footnote-preview-root {
     pointer-events: none;
     position: fixed;
@@ -1028,12 +1067,12 @@
   .book-footnote-preview-card {
     --book-content-link-color: color-mix(
       in srgb,
-      var(--app-accent, #1c6ed0) 72%,
+      var(--app-accent, var(--font-color)) 72%,
       var(--reader-page-text, currentColor) 28%
     );
     --book-content-link-visited-color: color-mix(
       in srgb,
-      var(--app-accent-strong, var(--app-accent, #1c6ed0)) 54%,
+      var(--app-accent-strong, var(--app-accent, var(--font-color))) 54%,
       var(--reader-page-text, currentColor) 46%
     );
     pointer-events: auto;

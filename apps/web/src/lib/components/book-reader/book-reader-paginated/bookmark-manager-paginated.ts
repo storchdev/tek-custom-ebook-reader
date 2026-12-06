@@ -4,7 +4,16 @@
  * All rights reserved.
  */
 
-import { filter, take, takeUntil, type BehaviorSubject, type Observable } from 'rxjs';
+import {
+  filter,
+  firstValueFrom,
+  merge,
+  skip,
+  take,
+  takeUntil,
+  type BehaviorSubject,
+  type Observable
+} from 'rxjs';
 
 import type { BookmarkManager } from '$lib/components/book-reader/types';
 import type { BooksDbBookmarkData } from '$lib/data/database/books-db/versions/books-db';
@@ -24,40 +33,82 @@ export class BookmarkManagerPaginated implements BookmarkManager {
     private destroy$: Observable<void>
   ) {}
 
-  scrollToBookmark(bookmarkData: BooksDbBookmarkData) {
+  async scrollToBookmark(bookmarkData: BooksDbBookmarkData) {
     const charCount = bookmarkData.exploredCharCount;
-    if (charCount === undefined || charCount < 0) return;
+    if (charCount === undefined || !Number.isFinite(charCount) || charCount < 0) return;
 
     const index = this.calculator.getSectionIndexByCharCount(charCount);
+    const savedIndex = bookmarkData.sectionId
+      ? this.pageManager.getSectionIndexById(bookmarkData.sectionId)
+      : -1;
+
+    if (savedIndex >= 0) {
+      await this.restoreSection(savedIndex, bookmarkData);
+      return;
+    }
+
+    // Older bookmarks only have a count and scroll position. At a shared boundary,
+    // verify the saved column in the previous section before assuming the next one.
+    const previousIndex = this.calculator.getSectionIndexByCharCount(Math.max(0, charCount - 1));
+    if (
+      !bookmarkData.sectionId &&
+      (this.getStoredBookmarkPosition(bookmarkData) ?? 0) > 0 &&
+      previousIndex < index
+    ) {
+      const outcome = await this.restoreSection(previousIndex, bookmarkData, true);
+      if (outcome !== 'unmatched') return;
+    }
+
+    await this.restoreSection(index, bookmarkData);
+  }
+
+  private async restoreSection(
+    index: number,
+    bookmarkData: BooksDbBookmarkData,
+    storedPositionOnly = false
+  ) {
+    const charCount = bookmarkData.exploredCharCount as number;
 
     const scroll = (calc: SectionCharacterStatsCalculator) => {
-      const scrollPos = this.getBookmarkPosition(bookmarkData, calc);
+      const scrollPos = this.getBookmarkPosition(bookmarkData, calc, storedPositionOnly);
 
       if (scrollPos < 0) {
-        return;
+        return 'unmatched' as const;
       }
 
       this.pageManager.scrollToBookmarkPosition(scrollPos, false);
       this.setIntendedCharCount(charCount);
+      return 'restored' as const;
     };
 
     const currentSectionIndex = this.sectionIndex$.getValue();
 
     if (currentSectionIndex === index) {
-      scroll(this.calculator);
-      return;
+      return scroll(this.calculator);
     }
 
-    this.sectionReady$
-      .pipe(
+    const ready = firstValueFrom(
+      this.sectionReady$.pipe(
         filter(({ index: readyIndex }) => readyIndex === index),
         take(1),
-        takeUntil(this.destroy$)
-      )
-      .subscribe(({ calculator: updatedCalc }) => {
-        scroll(updatedCalc);
-      });
+        takeUntil(
+          merge(
+            this.destroy$,
+            this.sectionIndex$.pipe(
+              skip(1),
+              filter((activeIndex) => activeIndex !== index)
+            )
+          )
+        )
+      ),
+      { defaultValue: undefined }
+    );
     this.sectionIndex$.next(index);
+    const result = await ready;
+    if (result && this.sectionIndex$.getValue() === index) {
+      return scroll(result.calculator);
+    }
+    return 'cancelled' as const;
   }
 
   formatBookmarkData(bookId: number): BooksDbBookmarkData {
@@ -77,16 +128,25 @@ export class BookmarkManagerPaginated implements BookmarkManager {
 
     return {
       dataId: bookId,
+      sectionId: this.calculator.containerEl.id || undefined,
       exploredCharCount,
-      progress: exploredCharCount / bookCharCount,
+      progress: bookCharCount > 0 ? exploredCharCount / bookCharCount : 0,
       [this.calculator.verticalMode ? 'scrollY' : 'scrollX']: bookmarkPosition,
       lastBookmarkModified: new Date().getTime()
     };
   }
 
+  getBookmarkScrollPosition(bookmarkData: BooksDbBookmarkData) {
+    if (bookmarkData.sectionId && bookmarkData.sectionId !== this.calculator.containerEl.id) {
+      return -1;
+    }
+    return this.getBookmarkPosition(bookmarkData, this.calculator);
+  }
+
   private getBookmarkPosition(
     bookmarkData: BooksDbBookmarkData,
-    calc: SectionCharacterStatsCalculator
+    calc: SectionCharacterStatsCalculator,
+    storedPositionOnly = false
   ) {
     const charCount = bookmarkData.exploredCharCount;
     const storedPosition = this.getStoredBookmarkPosition(bookmarkData);
@@ -94,9 +154,18 @@ export class BookmarkManagerPaginated implements BookmarkManager {
     if (
       charCount !== undefined &&
       storedPosition !== undefined &&
+      storedPosition >= 0 &&
+      storedPosition <= this.pageManager.getLastBookmarkPosition() &&
       calc.getCharCountByBookmarkScrollPos(storedPosition) === charCount
     ) {
       return storedPosition;
+    }
+
+    if (storedPositionOnly) return -1;
+
+    // A reflow may invalidate the pixel position, while the section end is stable.
+    if (charCount !== undefined && calc.isCurrentSectionEnd(charCount)) {
+      return this.pageManager.getLastBookmarkPosition();
     }
 
     return charCount === undefined ? -1 : calc.getScrollPosByCharCount(charCount);
