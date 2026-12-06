@@ -2,7 +2,7 @@
   import { browser } from '$app/environment';
   import DialogTemplate from '$lib/components/dialog-template.svelte';
   import Ripple from '$lib/components/ripple.svelte';
-  import { buttonClasses } from '$lib/css-classes';
+  import { buttonClasses, primaryButtonClasses } from '$lib/css-classes';
   import type { BooksDbStorageSource } from '$lib/data/database/books-db/versions/books-db';
   import { gDriveRevokeEndpoint } from '$lib/data/env';
   import { BaseStorageHandler } from '$lib/data/storage/handler/base-handler';
@@ -418,12 +418,12 @@
       <div class="text-red-500">Error: {error}</div>
     {/if}
   </div>
-  <div class="mt-4 flex grow justify-between" slot="footer">
+  <div class="flex grow flex-wrap justify-end gap-2" slot="footer">
     <button class={buttonClasses} on:click={() => closeDialog()}>
       Cancel
       <Ripple />
     </button>
-    <button class={buttonClasses} on:click={save}>
+    <button class={primaryButtonClasses} on:click={save}>
       Save
       <Ripple />
     </button>

@@ -1,7 +1,7 @@
 <script lang="ts">
   import DialogTemplate from '$lib/components/dialog-template.svelte';
   import Ripple from '$lib/components/ripple.svelte';
-  import { buttonClasses } from '$lib/css-classes';
+  import { buttonClasses, primaryButtonClasses } from '$lib/css-classes';
   import { logger } from '$lib/data/logger';
   import { StorageSourceDefault } from '$lib/data/storage/storage-types';
   import {
@@ -195,7 +195,7 @@
       Open Repository
       <Ripple />
     </a>
-    <a class={buttonClasses} href={downloadableLog} download="log.json">
+    <a class={primaryButtonClasses} href={downloadableLog} download="log.json">
       Download Report
       <Ripple />
     </a>

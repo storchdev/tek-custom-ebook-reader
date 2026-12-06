@@ -903,7 +903,7 @@
       <div class="flex items-center">
         <ButtonToggleGroup options={optionsForToggle} bind:selectedOptionId={persistentStorage} />
         {#if storageQuota}
-          <div class="ml-4">{storageQuota}</div>
+          <div class="ml-3 text-sm opacity-70">{storageQuota}</div>
         {/if}
       </div>
     </SettingsItemGroup>

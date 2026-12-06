@@ -4,7 +4,7 @@
   import Fa from 'svelte-fa';
   import DialogTemplate from '$lib/components/dialog-template.svelte';
   import Ripple from '$lib/components/ripple.svelte';
-  import { buttonClasses, inputClasses } from '$lib/css-classes';
+  import { buttonClasses, inputClasses, primaryButtonClasses } from '$lib/css-classes';
   import { downloadLibraryFile, listLibrary, type LibraryFile } from '$lib/data/sync-server-api';
 
   /** receives the downloaded books, or nothing when canceled */
@@ -119,12 +119,16 @@
       {/if}
     {/if}
   </svelte:fragment>
-  <div class="flex grow justify-between" slot="footer">
+  <div class="flex grow flex-wrap justify-end gap-2" slot="footer">
     <button class={buttonClasses} disabled={downloading > 0} on:click={() => close()}>
       Cancel
       <Ripple />
     </button>
-    <button class={buttonClasses} disabled={busy || !selected.size} on:click={importSelected}>
+    <button
+      class={primaryButtonClasses}
+      disabled={busy || !selected.size}
+      on:click={importSelected}
+    >
       {#if downloading}
         <Fa icon={faSpinner} spin class="mr-2" />
         Downloading {selected.size - downloading + 1}/{selected.size}

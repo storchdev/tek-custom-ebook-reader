@@ -1,7 +1,7 @@
 <script lang="ts">
   import DialogTemplate from '$lib/components/dialog-template.svelte';
   import Ripple from '$lib/components/ripple.svelte';
-  import { buttonClasses } from '$lib/css-classes';
+  import { buttonClasses, primaryButtonClasses } from '$lib/css-classes';
   import { createEventDispatcher } from 'svelte';
 
   export let dialogHeader: string;
@@ -25,12 +25,12 @@
   <svelte:fragment slot="content">
     <p style={contentStyles}>{dialogMessage}</p>
   </svelte:fragment>
-  <div class="flex grow justify-between" slot="footer">
-    <button class={buttonClasses} class:invisible={!showCancel} on:click={() => closeDialog(true)}>
+  <div class="flex grow flex-wrap justify-end gap-2" slot="footer">
+    <button class={buttonClasses} class:hidden={!showCancel} on:click={() => closeDialog(true)}>
       Cancel
       <Ripple />
     </button>
-    <button class={buttonClasses} on:click={() => closeDialog()}>
+    <button class={primaryButtonClasses} on:click={() => closeDialog()}>
       Confirm
       <Ripple />
     </button>

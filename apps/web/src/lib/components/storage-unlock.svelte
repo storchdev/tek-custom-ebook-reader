@@ -1,7 +1,7 @@
 <script lang="ts">
   import DialogTemplate from '$lib/components/dialog-template.svelte';
   import Ripple from '$lib/components/ripple.svelte';
-  import { buttonClasses } from '$lib/css-classes';
+  import { buttonClasses, primaryButtonClasses } from '$lib/css-classes';
   import { decrypt, type StorageUnlockAction } from '$lib/data/storage/storage-source-manager';
   import { skipKeyDownListener$ } from '$lib/data/store';
   import { createEventDispatcher, onMount } from 'svelte';
@@ -79,7 +79,7 @@
     {/if}
     <div class="text-red-500">{error}</div>
   </div>
-  <div class="mt-2 flex grow justify-between" slot="footer">
+  <div class="flex grow flex-wrap justify-end gap-2" slot="footer">
     {#if requiresSecret || showCancel}
       <button
         class={buttonClasses}
@@ -91,7 +91,7 @@
         <Ripple />
       </button>
     {/if}
-    <button class={buttonClasses} on:click={unlock}>
+    <button class={primaryButtonClasses} on:click={unlock}>
       Confirm
       <Ripple />
     </button>
