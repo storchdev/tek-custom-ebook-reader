@@ -1,10 +1,13 @@
 # ttu-sync
 
-A tiny self-hosted sync server: one ~6 MB static binary, a few MB of RAM. It serves
+A tiny self-hosted sync server: one ~6 MB static binary, a few MB of RAM (about 100 MB more with a dictionary loaded). It serves
 
 - a password-protected WebDAV share at `/dav/` that the reader syncs books, progress,
   highlights/notes, statistics and goals to, and
-- optionally the reader itself at `/`, so the app and your data share one origin (no CORS setup).
+- optionally the reader itself at `/`, so the app and your data share one origin (no CORS setup),
+- optionally a Japanese dictionary (any Yomitan dictionary, e.g. Jitendex) for tap-to-look-up in
+  the reader, so phones get Yomitan-style lookups without a browser extension, and
+- optionally a library folder of books that every device can import from.
 
 Any other WebDAV server works too (Nextcloud, `rclone serve webdav`, ...) as long as it allows
 CORS from wherever you load the reader.
@@ -158,17 +161,65 @@ If you load the reader from a different origin than the server, allow it explici
 ttu-sync -cors https://your-reader-origin.example
 ```
 
+## Dictionary (tap to look up)
+
+Download Jitendex for Yomitan (`jitendex-yomitan.zip`) from <https://jitendex.org> and start the
+server with it. Add a pitch accent dictionary in Yomitan format (term meta banks with `pitch`
+rows, e.g. Kanjium) to see pitch accents:
+
+```sh
+ttu-sync -dict /opt/ttu-sync/dict/jitendex-yomitan.zip,/opt/ttu-sync/dict/kanjium-pitch.zip ...
+# or a folder: every .zip in it is loaded
+ttu-sync -dict /opt/ttu-sync/dict ...
+```
+
+The dictionary loads in the background (about 15 s for Jitendex) and stays in memory: plan on
+roughly 100 MB of RAM for Jitendex. Without `-dict` the server stays at a few MB.
+
+In the reader, tap a Japanese word: a sheet shows the matching entries, with conjugated forms
+traced back to the dictionary form (食べなかった ← 食べる: negative › past). From the sheet you
+can highlight the word or copy it. A tap on an existing highlight also looks the word up; the
+sheet then offers **Open highlight**. Long press still selects text for highlights, and swipes still
+turn pages. Settings → Reader → **Tap to Look Up**: `Touch` (default: touch screens only, so a
+desktop with Yomitan keeps working as before), `Always`, or `Off`. Lookups go to the default
+WebDAV storage source, with the same credentials.
+
+## Library
+
+```sh
+ttu-sync -library /srv/books ...
+```
+
+Every `.epub`, `.htmlz` and `.txt` below that folder (hidden files and folders skipped) is offered
+in the book manager under Import → **Import from Server**, on every device with the WebDAV
+storage source set up. The folder is only read, never written, and is separate from `-data`.
+
+## API
+
+Next to the WebDAV share, behind the same login, at `<prefix>.ttu-api/`:
+
+| request              |                                            |
+| -------------------- | ------------------------------------------ |
+| `GET info`           | dictionary state, whether a library is set |
+| `POST dict/lookup`   | `{"terms": [...]}` → `{"entries": {...}}`  |
+| `GET library`        | `{"files": [{path, size, modified}]}`      |
+| `GET library/<path>` | the book file                              |
+
+A reverse proxy that forwards the WebDAV path forwards these too.
+
 ## Options
 
-| flag      | env                | default  |                                          |
-| --------- | ------------------ | -------- | ---------------------------------------- |
-| `-addr`   | `TTU_ADDR`         | `:8080`  | listen address                           |
-| `-data`   | `TTU_DATA`         | `./data` | where synced files are stored            |
-| `-app`    | `TTU_APP`          |          | built reader to serve at `/`             |
-| `-prefix` | `TTU_PREFIX`       | `/dav/`  | WebDAV path                              |
-| `-cors`   | `TTU_CORS_ORIGINS` |          | comma separated origins allowed via CORS |
-|           | `TTU_USER`         |          | required                                 |
-|           | `TTU_PASS`         |          | required                                 |
+| flag       | env                | default  |                                                     |
+| ---------- | ------------------ | -------- | --------------------------------------------------- |
+| `-addr`    | `TTU_ADDR`         | `:8080`  | listen address                                      |
+| `-data`    | `TTU_DATA`         | `./data` | where synced files are stored                       |
+| `-app`     | `TTU_APP`          |          | built reader to serve at `/`                        |
+| `-prefix`  | `TTU_PREFIX`       | `/dav/`  | WebDAV path                                         |
+| `-cors`    | `TTU_CORS_ORIGINS` |          | comma separated origins allowed via CORS            |
+| `-dict`    | `TTU_DICT`         |          | Yomitan dictionary zips or folders, comma separated |
+| `-library` | `TTU_LIBRARY`      |          | folder of books to offer for import                 |
+|            | `TTU_USER`         |          | required                                            |
+|            | `TTU_PASS`         |          | required                                            |
 
 Back up the data directory like any other folder; it is the same layout the reader writes to
 Google Drive / OneDrive (`ttu-reader-data/<book title>/...`).
