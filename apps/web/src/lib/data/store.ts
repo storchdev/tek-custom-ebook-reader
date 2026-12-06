@@ -23,6 +23,8 @@ import {
   StatisticsReadingDataAggregationMode
 } from '$lib/components/statistics/statistics-types';
 import { BlurMode } from '$lib/data/blur-mode';
+import { DictionaryLookupMode } from '$lib/data/dictionary-lookup-mode';
+import { HighlightStyle } from '$lib/data/highlight-style';
 import type { UserFont } from '$lib/data/fonts';
 import { MergeMode } from '$lib/data/merge-mode';
 import { PaginationTransitionMode } from '$lib/data/pagination-transition-mode';
@@ -183,6 +185,21 @@ export const selectionToBookmarkEnabled$ = writableBooleanLocalStorageSubject()(
 export const enableTapEdgeToFlip$ = writableBooleanLocalStorageSubject()(
   'enableTapEdgeToFlip',
   false
+);
+
+export const highlightStyle$ = writableStringLocalStorageSubject<HighlightStyle>()(
+  'highlightStyle',
+  HighlightStyle.FULL
+);
+
+export const dictionaryPitchAccent$ = writableBooleanLocalStorageSubject()(
+  'dictionaryPitchAccent',
+  false
+);
+
+export const dictionaryLookupMode$ = writableStringLocalStorageSubject<DictionaryLookupMode>()(
+  'dictionaryLookupMode',
+  DictionaryLookupMode.TOUCH
 );
 
 export const confirmClose$ = writableBooleanLocalStorageSubject()('confirmClose', false);

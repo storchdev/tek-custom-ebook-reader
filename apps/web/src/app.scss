@@ -58,6 +58,12 @@
     color: var(--font-color);
     background-color: var(--app-accent-soft);
   }
+
+  /* word shown in the built-in dictionary sheet */
+  ::highlight(ttu-lookup) {
+    background-color: color-mix(in srgb, var(--app-accent, #4aa3ff) 35%, transparent);
+    color: inherit;
+  }
 }
 
 @layer components {

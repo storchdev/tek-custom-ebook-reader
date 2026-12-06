@@ -10,6 +10,8 @@ import {
 } from '$lib/components/book-reader/book-reading-tracker/book-reading-tracker';
 import type { ToggleOption } from '$lib/components/button-toggle-group/toggle-option';
 import { BlurMode } from '$lib/data/blur-mode';
+import { DictionaryLookupMode } from '$lib/data/dictionary-lookup-mode';
+import { HighlightStyle } from '$lib/data/highlight-style';
 import { FuriganaStyle } from '$lib/data/furigana-style';
 import { ImportHTMLFixMode } from '$lib/data/import-html-fix-mode';
 import { MergeMode } from '$lib/data/merge-mode';
@@ -48,6 +50,17 @@ export const optionsForTextMarginMode: ToggleOption<TextMarginMode>[] = [
 export const optionsForViewMode: ToggleOption<ViewMode>[] = [
   { id: ViewMode.Continuous, text: 'Continuous' },
   { id: ViewMode.Paginated, text: 'Paginated' }
+];
+
+export const optionsForDictionaryLookupMode: ToggleOption<DictionaryLookupMode>[] = [
+  { id: DictionaryLookupMode.OFF, text: 'Off' },
+  { id: DictionaryLookupMode.TOUCH, text: 'Touch' },
+  { id: DictionaryLookupMode.ALWAYS, text: 'Always' }
+];
+
+export const optionsForHighlightStyle: ToggleOption<HighlightStyle>[] = [
+  { id: HighlightStyle.FULL, text: 'Full' },
+  { id: HighlightStyle.MARKER, text: 'Marker' }
 ];
 
 export const optionsForPaginationTransitionMode: ToggleOption<PaginationTransitionMode>[] = [

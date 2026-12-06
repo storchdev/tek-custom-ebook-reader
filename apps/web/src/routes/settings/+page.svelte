@@ -24,6 +24,9 @@
     enableFontVPAL$,
     enableReaderWakeLock$,
     enableTapEdgeToFlip$,
+    dictionaryLookupMode$,
+    dictionaryPitchAccent$,
+    highlightStyle$,
     enableTextJustification$,
     enableTextWrapPretty$,
     enableVerticalFontKerning$,
@@ -186,6 +189,9 @@
       bind:customReadingPointEnabled={$customReadingPointEnabled$}
       bind:selectionToBookmarkEnabled={$selectionToBookmarkEnabled$}
       bind:enableTapEdgeToFlip={$enableTapEdgeToFlip$}
+      bind:dictionaryLookupMode={$dictionaryLookupMode$}
+      bind:dictionaryPitchAccent={$dictionaryPitchAccent$}
+      bind:highlightStyle={$highlightStyle$}
       bind:pageColumns={$pageColumns$}
       bind:paginationTransitionMode={$paginationTransitionMode$}
       bind:persistentStorage={$persistentStorage$}

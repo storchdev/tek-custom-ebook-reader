@@ -4,6 +4,7 @@
   import BookCardList from '$lib/components/book-card/book-card-list.svelte';
   import type { BookCardProps } from '$lib/components/book-card/book-card-props';
   import BookManagerHeader from '$lib/components/book-card/book-manager-header.svelte';
+  import ServerLibraryDialog from '$lib/components/book-card/server-library-dialog.svelte';
   import BookExportDialog from '$lib/components/book-export/book-export-dialog.svelte';
   import ConfirmDialog from '$lib/components/confirm-dialog.svelte';
   import LogReportDialog from '$lib/components/log-report-dialog.svelte';
@@ -272,6 +273,22 @@
 
   async function gotoBook(id: number) {
     await goto(`${pagePath}/b?id=${id}`);
+  }
+
+  async function onServerImport() {
+    if (!operationAllowed()) {
+      return;
+    }
+
+    const files = await new Promise<File[] | undefined>((resolver) => {
+      dialogManager.dialogs$.next([
+        { component: ServerLibraryDialog, props: { resolver }, disableCloseOnClick: true }
+      ]);
+    });
+
+    if (files?.length) {
+      await onFilesChange(files);
+    }
   }
 
   async function onFilesChange(fileList: FileList | File[]) {
@@ -730,6 +747,7 @@
     on:backToBookClick={backToCurrentBook}
     on:removeClick={() => removeBooks(Array.from(selectedBookIds))}
     on:filesChange={(ev) => onFilesChange(ev.detail)}
+    on:serverImport={onServerImport}
     on:domainHintClick={onDomainHintClick}
     on:bugReportClick={onBugReportClick}
     on:cancelReplication={cancelCurrentReplication}

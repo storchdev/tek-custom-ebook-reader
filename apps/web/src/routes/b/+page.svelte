@@ -24,6 +24,7 @@
   import { quintInOut } from 'svelte/easing';
   import { fly } from 'svelte/transition';
   import { browser } from '$app/environment';
+  import { HighlightStyle } from '$lib/data/highlight-style';
   import { page } from '$app/stores';
   import { goto } from '$app/navigation';
   import { faCloudBolt, faPause, faPlay, faSpinner } from '@fortawesome/free-solid-svg-icons';
@@ -46,6 +47,9 @@
     avoidPageBreak$,
     bookReaderKeybindMap$,
     database,
+    dictionaryLookupMode$,
+    dictionaryPitchAccent$,
+    highlightStyle$,
     enableTapEdgeToFlip$,
     enableTextJustification$,
     enableTextWrapPretty$,
@@ -101,6 +105,16 @@
   import AnnotationSelectionToolbar from '$lib/components/book-reader/book-annotations/annotation-selection-toolbar.svelte';
   import BookAnnotationsPanel from '$lib/components/book-reader/book-annotations/book-annotations-panel.svelte';
   import { serializeAnnotationRange } from '$lib/components/book-reader/book-annotations/annotation-range';
+  import DictionarySheet from '$lib/components/book-reader/book-dictionary/dictionary-sheet.svelte';
+  import type { AnnotationColor } from '$lib/components/book-reader/book-annotations/annotation-colors';
+  import { DictionaryLookupMode } from '$lib/data/dictionary-lookup-mode';
+  import { hasSyncServer, lookupTerms, SyncServerError } from '$lib/data/sync-server-api';
+  import {
+    buildLookupQuery,
+    selectResults,
+    type LookupResult
+  } from '$lib/functions/dictionary/lookup';
+  import { scanTextAtPoint, showLookupHighlight } from '$lib/functions/dictionary/text-at-point';
   import BookSearchPanel from '$lib/components/book-reader/book-search/book-search-panel.svelte';
   import BookReaderHeader from '$lib/components/book-reader/book-reader-header.svelte';
   import LoadingDialog from '$lib/components/loading-dialog.svelte';
@@ -239,6 +253,25 @@
   let selectionPointerMovedInReader = false;
   let lastReaderSelectionPointerUp = 0;
   let isSelectingCustomReadingPoint = false;
+  let lookup:
+    | {
+        text: string;
+        results: LookupResult[];
+        loading: boolean;
+        error: string;
+        placement: 'top' | 'bottom';
+        range: Range;
+        highlightSpan?: HTMLElement;
+      }
+    | undefined;
+  let lookupPointerDown:
+    | { x: number; y: number; pointerType: string; headerShown: boolean; hadSelection: boolean }
+    | undefined;
+  let lookupRequestId = 0;
+  let lookupAbort: AbortController | undefined;
+  /** the server has no dictionary: stop intercepting taps for this visit */
+  let lookupUnavailable = false;
+  let lookupBypass = false;
   let showCustomReadingPoint = false;
   let localStorageHandler: BrowserStorageHandler;
   let dataToReplicate: StorageDataType[] = [];
@@ -692,6 +725,19 @@
 
   onMount(() => document.addEventListener('ttu-action', handleAction, false));
 
+  onMount(() => {
+    document.addEventListener('click', handleLookupClick, true);
+    document.addEventListener(PAGE_CHANGE, closeLookup, false);
+
+    return () => {
+      document.removeEventListener('click', handleLookupClick, true);
+      document.removeEventListener(PAGE_CHANGE, closeLookup, false);
+      closeLookup();
+    };
+  });
+
+  $: if (annotationSelectionText) closeLookup();
+
   function handleAction({ detail }: any) {
     if (!detail.type) {
       return;
@@ -713,8 +759,16 @@
   }
   /** Experimental Code - May be removed any time without warning */
 
+  $: if (browser) {
+    document.documentElement.classList.toggle(
+      'ttu-highlight-marker',
+      $highlightStyle$ === HighlightStyle.MARKER
+    );
+  }
+
   onDestroy(() => {
     if (browser) {
+      document.documentElement.classList.remove('ttu-highlight-marker');
       document.removeEventListener('ttu-action', handleAction, false);
       document.documentElement.lang = 'ja';
     }
@@ -1367,6 +1421,14 @@
       return;
     }
 
+    lookupPointerDown = {
+      x: event.clientX,
+      y: event.clientY,
+      pointerType: event.pointerType,
+      headerShown: showHeader,
+      hadSelection: !!window.getSelection()?.toString()
+    };
+
     selectionPointerStart = {
       x: event.clientX,
       y: event.clientY,
@@ -1406,6 +1468,180 @@
       !target.closest('.annotation-toolbar') &&
       !target.closest('[data-ttu-annotation-card]')
     );
+  }
+
+  function isLookupTap(event: MouseEvent, target: Element, down: typeof lookupPointerDown) {
+    const mode = $dictionaryLookupMode$;
+
+    return (
+      mode !== DictionaryLookupMode.OFF &&
+      !lookupUnavailable &&
+      !!down &&
+      (mode === DictionaryLookupMode.ALWAYS || down.pointerType !== 'mouse') &&
+      Math.hypot(event.clientX - down.x, event.clientY - down.y) < 10 &&
+      !down.headerShown &&
+      !down.hadSelection &&
+      !showHeader &&
+      !isSelectingCustomReadingPoint &&
+      !window.getSelection()?.toString() &&
+      isReaderSelectionTarget(target) &&
+      !target.closest('a, button, input, textarea, select, label, [contenteditable]') &&
+      hasSyncServer()
+    );
+  }
+
+  /**
+   * Capture-phase click on the page: a tap on Japanese text in the book opens the
+   * dictionary sheet instead of anything else (also on a highlight: the sheet offers
+   * to open it). Long press keeps selecting text for highlights; swipes are no clicks.
+   */
+  function handleLookupClick(event: MouseEvent) {
+    if (lookupBypass || !(event.target instanceof Element)) {
+      return;
+    }
+
+    const target = event.target;
+    const down = lookupPointerDown;
+
+    lookupPointerDown = undefined;
+
+    if (target.closest('[data-ttu-dictionary-sheet]')) {
+      return;
+    }
+
+    const contentRoot = target.closest('.book-content');
+    let scanned: ReturnType<typeof scanTextAtPoint>;
+
+    try {
+      scanned =
+        contentRoot && isLookupTap(event, target, down)
+          ? scanTextAtPoint(event.clientX, event.clientY, contentRoot)
+          : undefined;
+    } catch (error) {
+      // odd markup we can't scan: let the click do whatever it normally does
+      console.warn('dictionary scan failed', error);
+      scanned = undefined;
+    }
+
+    if (!scanned) {
+      // tapping anywhere else dismisses the sheet (and still does what it does); not
+      // while loading, which may be waiting on the storage password dialog
+      if (!lookup?.loading) closeLookup();
+      return;
+    }
+
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    void startLookup(
+      scanned,
+      target.closest('[data-ttu-annotation-id]') as HTMLElement | null,
+      event.clientY
+    );
+  }
+
+  async function startLookup(
+    scanned: NonNullable<ReturnType<typeof scanTextAtPoint>>,
+    highlightSpan: HTMLElement | null,
+    y: number
+  ) {
+    const requestId = ++lookupRequestId;
+    let firstChar: Range;
+    let query: ReturnType<typeof buildLookupQuery>;
+
+    try {
+      firstChar = scanned.rangeFor(1);
+      query = buildLookupQuery(scanned.text);
+    } catch (error) {
+      console.warn('dictionary lookup failed', error);
+      closeLookup();
+      return;
+    }
+
+    lookupAbort?.abort();
+    lookupAbort = new AbortController();
+    lookup = {
+      text: query.text,
+      results: [],
+      loading: true,
+      error: '',
+      placement: y > window.innerHeight * 0.5 ? 'top' : 'bottom',
+      range: firstChar,
+      highlightSpan: highlightSpan || undefined
+    };
+    showLookupHighlight(firstChar);
+
+    try {
+      const entries = await lookupTerms(query.terms, lookupAbort.signal);
+
+      if (requestId !== lookupRequestId || !lookup) {
+        return;
+      }
+
+      const results = selectResults(query, entries);
+      const range = results.length ? scanned.rangeFor(results[0].length) : firstChar;
+
+      lookup = { ...lookup, results, loading: false, range };
+      showLookupHighlight(range);
+    } catch (error: any) {
+      if (requestId !== lookupRequestId || !lookup || error?.name === 'AbortError') {
+        return;
+      }
+
+      if (!(error instanceof SyncServerError)) {
+        // a bug on our side (bad entry, unexpected response): drop the tap quietly
+        // rather than showing a raw "Cannot read properties of undefined"
+        console.warn('dictionary lookup failed', error);
+        closeLookup();
+        return;
+      }
+
+      if (error.status === 404) {
+        lookupUnavailable = true;
+      }
+
+      lookup = {
+        ...lookup,
+        loading: false,
+        error: lookupUnavailable
+          ? `${error.message}. Tap to look up is off until the reader is reloaded.`
+          : error.message
+      };
+    }
+  }
+
+  function closeLookup() {
+    if (!lookup) {
+      return;
+    }
+
+    lookupRequestId += 1;
+    lookupAbort?.abort();
+    lookupAbort = undefined;
+    lookup = undefined;
+    showLookupHighlight(undefined);
+  }
+
+  function highlightLookup(color: AnnotationColor) {
+    if (!lookup) {
+      return;
+    }
+
+    lastSelectedRange = lookup.range.cloneRange();
+    annotationSelectionText = lookup.results[0]?.source || lookup.text.slice(0, 1);
+    closeLookup();
+    void createAnnotation(new CustomEvent('save', { detail: { color, comment: '' } }));
+  }
+
+  function openLookupHighlight() {
+    const span = lookup?.highlightSpan;
+
+    closeLookup();
+
+    if (span?.isConnected) {
+      lookupBypass = true;
+      span.click();
+      lookupBypass = false;
+    }
   }
 
   async function createAnnotation({
@@ -2395,6 +2631,23 @@
     on:bookmark={() => bookmarkPage({ hideHeader: false })}
     on:trackerPause={() => pauseTracker(true)}
   />
+  {#if lookup}
+    <DictionarySheet
+      text={lookup.text}
+      results={lookup.results}
+      loading={lookup.loading}
+      error={lookup.error}
+      placement={lookup.placement}
+      inHighlight={!!lookup.highlightSpan}
+      showPitch={$dictionaryPitchAccent$}
+      fontSize={$fontSize$}
+      fontColor={$themeOption$?.fontColor ?? ''}
+      backgroundColor={$backgroundColor$ ?? ''}
+      on:close={closeLookup}
+      on:highlight={({ detail }) => highlightLookup(detail)}
+      on:openHighlight={openLookupHighlight}
+    />
+  {/if}
   <AnnotationSelectionToolbar
     selectionRect={annotationSelectionRect}
     anchorRect={annotationSelectionAnchorRect}

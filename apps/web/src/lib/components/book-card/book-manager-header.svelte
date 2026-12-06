@@ -69,6 +69,7 @@
     backToBookClick: void;
     filesChange: FileList;
     importBackup: File;
+    serverImport: void;
     selectionToStatistics: void;
     deleteStatistics: void;
     replicateData: void;
@@ -126,7 +127,10 @@
       mergeEntries.FILE_IMPORT,
       ...($isMobile$
         ? [mergeEntries.BACKUP_IMPORT]
-        : [mergeEntries.FOLDER_IMPORT, mergeEntries.BACKUP_IMPORT])
+        : [mergeEntries.FOLDER_IMPORT, mergeEntries.BACKUP_IMPORT]),
+      ...(isStorageSourceAvailable(StorageKey.WEBDAV, $webDavStorageSource$, window)
+        ? [mergeEntries.SERVER_IMPORT]
+        : [])
     ];
 
     storageSourceMenuItems = [
@@ -188,6 +192,10 @@
 
       case mergeEntries.BACKUP_IMPORT.label:
         backupImportElm.click();
+        break;
+
+      case mergeEntries.SERVER_IMPORT.label:
+        dispatch('serverImport');
         break;
 
       default:
