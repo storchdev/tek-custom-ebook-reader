@@ -67,6 +67,7 @@
     SectionNavigator
   } from '../types';
   import { BookmarkManagerPaginated } from './bookmark-manager-paginated';
+  import { SYNCED_BOOKMARK_COLOR, isSameBookmarkPosition } from '$lib/data/synced-bookmark';
   import { PageManagerPaginated } from './page-manager-paginated';
   import SectionContinuation from './section-continuation.svelte';
   import { SectionCharacterStatsCalculator } from './section-character-stats-calculator';
@@ -128,6 +129,8 @@
   export let loadingState: boolean;
 
   export let bookmarkData: Promise<BooksDbBookmarkData | undefined>;
+
+  export let syncedBookmark: BooksDbBookmarkData | undefined = undefined;
 
   export let pageManager: PageManager | undefined;
 
@@ -216,13 +219,16 @@
 
   let isResizing = false;
 
-  let bookmarkTopAdjustment: string | undefined;
+  type BookmarkMarker = {
+    top: string | undefined;
+    left: string | undefined;
+    right: string | undefined;
+    transform: string | undefined;
+  };
 
-  let bookmarkLeftAdjustment: string | undefined;
-
-  let bookmarkRightAdjustment: string | undefined;
-
-  let bookmarkTransform: string | undefined;
+  let bookmarkMarker: BookmarkMarker | undefined;
+  let syncedBookmarkMarker: BookmarkMarker | undefined;
+  let localBookmark: BooksDbBookmarkData | undefined;
 
   let fontLoadAttempt = 0;
 
@@ -290,6 +296,9 @@
     useExploredCharCount = false;
     updateBookmarkScreen(data);
   });
+
+  // Redraw when the synced bookmark changes
+  $: (syncedBookmark, updateSyncedBookmarkScreen());
 
   $: if (width) width$.next(width);
 
@@ -1116,6 +1125,9 @@
   }
 
   function updateBookmarkScreen(data: BooksDbBookmarkData | undefined) {
+    localBookmark = data;
+    updateSyncedBookmarkScreen();
+
     const bookmarkCharCount = data?.exploredCharCount;
     if (
       !calculator ||
@@ -1130,32 +1142,7 @@
       concreteBookmarkManager?.getBookmarkScrollPosition(data)
     );
 
-    if (scrollEl && result.isBookmarkScreen) {
-      const dimentionAdjustment = Number(
-        getComputedStyle(scrollEl)[verticalMode ? 'marginTop' : 'marginRight'].replace(/px$/, '')
-      );
-
-      if (!result.bookmarkPos) {
-        setDefaultBookmarkPositions(dimentionAdjustment);
-      } else if (verticalMode) {
-        const { lineCenter } = result.bookmarkPos;
-        bookmarkTopAdjustment = dimentionAdjustment ? `${dimentionAdjustment}px` : '0.5rem';
-        bookmarkLeftAdjustment = `${lineCenter ?? result.bookmarkPos.left}px`;
-        bookmarkRightAdjustment = undefined;
-        bookmarkTransform = lineCenter === undefined ? undefined : 'translateX(-50%)';
-      } else {
-        const { lineCenter } = result.bookmarkPos;
-        bookmarkTopAdjustment = `${lineCenter ?? result.bookmarkPos.top}px`;
-        bookmarkTransform = lineCenter === undefined ? undefined : 'translateY(-50%)';
-        bookmarkRightAdjustment = undefined;
-        bookmarkLeftAdjustment =
-          result.bookmarkPos.left > 0
-            ? `calc(${result.bookmarkPos.left}px - ${$isMobile$ ? '15' : '20'}px)`
-            : `calc(${Math.max($isMobile$ ? 15 : 20, dimentionAdjustment)}px)`;
-      }
-    } else {
-      setDefaultBookmarkPositions(0);
-    }
+    bookmarkMarker = getBookmarkMarker(result);
 
     if (result.isBookmarkScreen && data.exploredCharCount !== undefined) {
       if (result.node && !useExploredCharCount && !result.isFirstNode) {
@@ -1170,6 +1157,84 @@
 
     useExploredCharCount = true;
     isBookmarkScreen = result.isBookmarkScreen;
+  }
+
+  /** Marker for the synced bookmark, unless it is where this device's bookmark is. */
+  function updateSyncedBookmarkScreen() {
+    const charCount = syncedBookmark?.exploredCharCount;
+
+    if (
+      !calculator ||
+      !syncedBookmark ||
+      charCount === undefined ||
+      !Number.isFinite(charCount) ||
+      isSameBookmarkPosition(localBookmark, syncedBookmark)
+    ) {
+      syncedBookmarkMarker = undefined;
+      return;
+    }
+
+    const result = calculator.checkBookmarkOnScreen(
+      charCount,
+      concreteBookmarkManager?.getBookmarkScrollPosition(syncedBookmark)
+    );
+
+    syncedBookmarkMarker = result.isBookmarkScreen ? getBookmarkMarker(result) : undefined;
+  }
+
+  function getBookmarkMarker(
+    result: ReturnType<SectionCharacterStatsCalculator['checkBookmarkOnScreen']>
+  ): BookmarkMarker {
+    if (!scrollEl || !result.isBookmarkScreen) {
+      return getDefaultBookmarkMarker(0);
+    }
+
+    const dimentionAdjustment = Number(
+      getComputedStyle(scrollEl)[verticalMode ? 'marginTop' : 'marginRight'].replace(/px$/, '')
+    );
+
+    if (!result.bookmarkPos) {
+      return getDefaultBookmarkMarker(dimentionAdjustment);
+    }
+
+    const { lineCenter } = result.bookmarkPos;
+
+    if (verticalMode) {
+      return {
+        top: dimentionAdjustment ? `${dimentionAdjustment}px` : '0.5rem',
+        left: `${lineCenter ?? result.bookmarkPos.left}px`,
+        right: undefined,
+        transform: lineCenter === undefined ? undefined : 'translateX(-50%)'
+      };
+    }
+
+    return {
+      top: `${lineCenter ?? result.bookmarkPos.top}px`,
+      transform: lineCenter === undefined ? undefined : 'translateY(-50%)',
+      right: undefined,
+      left:
+        result.bookmarkPos.left > 0
+          ? `calc(${result.bookmarkPos.left}px - ${$isMobile$ ? '15' : '20'}px)`
+          : `calc(${Math.max($isMobile$ ? 15 : 20, dimentionAdjustment)}px)`
+    };
+  }
+
+  function getDefaultBookmarkMarker(dimensionAdjustment: number): BookmarkMarker {
+    if (verticalMode) {
+      return {
+        transform: undefined,
+        top: dimensionAdjustment ? `${dimensionAdjustment}px` : '0.5rem',
+        left: $firstDimensionMargin$ ? `${width - $firstDimensionMargin$}px` : undefined,
+        right: $firstDimensionMargin$ ? undefined : '0.75rem'
+      };
+    }
+
+    return {
+      transform: undefined,
+      top: $firstDimensionMargin$ ? `${$firstDimensionMargin$}px` : '0.5rem',
+      left: dimensionAdjustment ? `calc(${dimensionAdjustment}px + 0.75rem)` : '0.75rem',
+      right: undefined
+    };
   }
 
   function scheduleActiveTocItemUpdate() {
@@ -1374,23 +1439,6 @@
     activeTocTargetCache.clear();
   }
 
-  function setDefaultBookmarkPositions(dimensionAdjustment: number) {
-    bookmarkTransform = undefined;
-    if (verticalMode) {
-      bookmarkTopAdjustment = dimensionAdjustment ? `${dimensionAdjustment}px` : '0.5rem';
-      bookmarkLeftAdjustment = $firstDimensionMargin$
-        ? `${width - $firstDimensionMargin$}px`
-        : undefined;
-      bookmarkRightAdjustment = $firstDimensionMargin$ ? undefined : '0.75rem';
-    } else {
-      bookmarkTopAdjustment = $firstDimensionMargin$ ? `${$firstDimensionMargin$}px` : '0.5rem';
-      bookmarkLeftAdjustment = dimensionAdjustment
-        ? `calc(${dimensionAdjustment}px + 0.75rem)`
-        : '0.75rem';
-      bookmarkRightAdjustment = undefined;
-    }
-  }
-
   function onSwipe(ev: CustomEvent<{ direction: 'top' | 'right' | 'left' | 'bottom' | null }>) {
     if (!concretePageManager || sectionJumpPending || $skipKeyDownListener$) return;
     if (!swipeStartedWithTouch) return;
@@ -1581,14 +1629,31 @@
   <ReaderLoadingScreen {fontColor} {backgroundColor} />
 {/if}
 
-{#if isBookmarkScreen}
+{#if syncedBookmarkMarker}
   <div
-    class="fixed flex text-base opacity-25 sm:text-xl"
-    style:color={fontColor}
-    style:top={bookmarkTopAdjustment}
-    style:left={bookmarkLeftAdjustment}
-    style:right={bookmarkRightAdjustment}
-    style:transform={bookmarkTransform}
+    class="pointer-events-none fixed flex text-base opacity-70 sm:text-xl"
+    style:color={SYNCED_BOOKMARK_COLOR}
+    style:top={syncedBookmarkMarker.top}
+    style:left={syncedBookmarkMarker.left}
+    style:right={syncedBookmarkMarker.right}
+    style:transform={syncedBookmarkMarker.transform}
+    title="Synced bookmark"
+  >
+    <Fa icon={faBookmark} />
+  </div>
+{/if}
+
+{#if isBookmarkScreen && bookmarkMarker}
+  {@const inSync = isSameBookmarkPosition(localBookmark, syncedBookmark)}
+  <div
+    class="fixed flex text-base sm:text-xl"
+    class:opacity-25={!inSync}
+    class:opacity-70={inSync}
+    style:color={inSync ? SYNCED_BOOKMARK_COLOR : fontColor}
+    style:top={bookmarkMarker.top}
+    style:left={bookmarkMarker.left}
+    style:right={bookmarkMarker.right}
+    style:transform={bookmarkMarker.transform}
   >
     <Fa icon={faBookmark} />
   </div>
