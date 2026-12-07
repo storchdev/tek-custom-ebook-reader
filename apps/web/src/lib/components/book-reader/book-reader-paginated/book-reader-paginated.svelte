@@ -1145,8 +1145,12 @@
       concreteBookmarkManager?.getBookmarkScrollPosition(data)
     );
 
-    bookmarkMarker = getBookmarkMarker(result);
-    bookmarkMarkerScrollPos = virtualScrollPos$.getValue();
+    const placement = calculator.getBookmarkPlacement(
+      bookmarkCharCount,
+      concreteBookmarkManager?.getBookmarkScrollPosition(data)
+    );
+    bookmarkMarker = placement && getBookmarkMarker(placement);
+    bookmarkMarkerScrollPos = placement?.pageScrollPos ?? 0;
 
     if (result.isBookmarkScreen && data.exploredCharCount !== undefined) {
       if (result.node && !useExploredCharCount && !result.isFirstNode) {
@@ -1178,19 +1182,19 @@
       return;
     }
 
-    const result = calculator.checkBookmarkOnScreen(
+    const placement = calculator.getBookmarkPlacement(
       charCount,
       concreteBookmarkManager?.getBookmarkScrollPosition(syncedBookmark)
     );
-
-    syncedBookmarkMarker = result.isBookmarkScreen ? getBookmarkMarker(result) : undefined;
-    syncedBookmarkMarkerScrollPos = virtualScrollPos$.getValue();
+    syncedBookmarkMarker = placement && getBookmarkMarker(placement);
+    syncedBookmarkMarkerScrollPos = placement?.pageScrollPos ?? 0;
   }
 
+  /** Marker as placed on the bookmark's own page; getMarkerTransform moves it with the text. */
   function getBookmarkMarker(
-    result: ReturnType<SectionCharacterStatsCalculator['checkBookmarkOnScreen']>
+    result: NonNullable<ReturnType<SectionCharacterStatsCalculator['getBookmarkPlacement']>>
   ): BookmarkMarker {
-    if (!scrollEl || !result.isBookmarkScreen) {
+    if (!scrollEl) {
       return getDefaultBookmarkMarker(0);
     }
 
@@ -1222,6 +1226,11 @@
           ? `calc(${result.bookmarkPos.left}px - ${$isMobile$ ? '15' : '20'}px)`
           : `calc(${Math.max($isMobile$ ? 15 : 20, dimentionAdjustment)}px)`
     };
+  }
+
+  /** Shown while any of the marker's page is on screen, so it slides in and out with it. */
+  function isMarkerOnScreen(markerScrollPos: number, scrollPos: number) {
+    return Math.abs(markerScrollPos - scrollPos) < (verticalMode ? height : width);
   }
 
   /** Moves a marker by the same amount as the text during a page glide. */
@@ -1648,7 +1657,7 @@
   <ReaderLoadingScreen {fontColor} {backgroundColor} />
 {/if}
 
-{#if syncedBookmarkMarker}
+{#if syncedBookmarkMarker && isMarkerOnScreen(syncedBookmarkMarkerScrollPos, $virtualScrollPos$)}
   <div
     class="pointer-events-none fixed flex text-base opacity-70 sm:text-xl"
     style:color={SYNCED_BOOKMARK_COLOR}
@@ -1667,7 +1676,7 @@
   </div>
 {/if}
 
-{#if isBookmarkScreen && bookmarkMarker}
+{#if bookmarkMarker && isMarkerOnScreen(bookmarkMarkerScrollPos, $virtualScrollPos$)}
   {@const inSync = isSameBookmarkPosition(localBookmark, syncedBookmark)}
   <div
     class="fixed flex text-base sm:text-xl"
