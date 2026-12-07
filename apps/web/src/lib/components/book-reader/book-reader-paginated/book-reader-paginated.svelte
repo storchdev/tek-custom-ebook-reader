@@ -228,6 +228,9 @@
 
   let bookmarkMarker: BookmarkMarker | undefined;
   let syncedBookmarkMarker: BookmarkMarker | undefined;
+  // Scroll position each marker was placed at, so it can follow the text while a page glides
+  let bookmarkMarkerScrollPos = 0;
+  let syncedBookmarkMarkerScrollPos = 0;
   let localBookmark: BooksDbBookmarkData | undefined;
 
   let fontLoadAttempt = 0;
@@ -1143,6 +1146,7 @@
     );
 
     bookmarkMarker = getBookmarkMarker(result);
+    bookmarkMarkerScrollPos = virtualScrollPos$.getValue();
 
     if (result.isBookmarkScreen && data.exploredCharCount !== undefined) {
       if (result.node && !useExploredCharCount && !result.isFirstNode) {
@@ -1180,6 +1184,7 @@
     );
 
     syncedBookmarkMarker = result.isBookmarkScreen ? getBookmarkMarker(result) : undefined;
+    syncedBookmarkMarkerScrollPos = virtualScrollPos$.getValue();
   }
 
   function getBookmarkMarker(
@@ -1217,6 +1222,20 @@
           ? `calc(${result.bookmarkPos.left}px - ${$isMobile$ ? '15' : '20'}px)`
           : `calc(${Math.max($isMobile$ ? 15 : 20, dimentionAdjustment)}px)`
     };
+  }
+
+  /** Moves a marker by the same amount as the text during a page glide. */
+  function getMarkerTransform(
+    marker: BookmarkMarker,
+    markerScrollPos: number,
+    scrollPos: number,
+    vertical: boolean
+  ) {
+    const shift = markerScrollPos - scrollPos;
+    if (Math.abs(shift) < 0.5) return marker.transform;
+
+    const translate = vertical ? `translate3d(0, ${shift}px, 0)` : `translate3d(${shift}px, 0, 0)`;
+    return marker.transform ? `${translate} ${marker.transform}` : translate;
   }
 
   function getDefaultBookmarkMarker(dimensionAdjustment: number): BookmarkMarker {
@@ -1636,7 +1655,12 @@
     style:top={syncedBookmarkMarker.top}
     style:left={syncedBookmarkMarker.left}
     style:right={syncedBookmarkMarker.right}
-    style:transform={syncedBookmarkMarker.transform}
+    style:transform={getMarkerTransform(
+      syncedBookmarkMarker,
+      syncedBookmarkMarkerScrollPos,
+      $virtualScrollPos$,
+      verticalMode
+    )}
     title="Synced bookmark"
   >
     <Fa icon={faBookmark} />
@@ -1653,7 +1677,12 @@
     style:top={bookmarkMarker.top}
     style:left={bookmarkMarker.left}
     style:right={bookmarkMarker.right}
-    style:transform={bookmarkMarker.transform}
+    style:transform={getMarkerTransform(
+      bookmarkMarker,
+      bookmarkMarkerScrollPos,
+      $virtualScrollPos$,
+      verticalMode
+    )}
   >
     <Fa icon={faBookmark} />
   </div>
