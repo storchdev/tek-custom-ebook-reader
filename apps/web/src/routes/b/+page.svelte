@@ -2005,7 +2005,16 @@
     readerTargetNavigation$.next(navigation);
   }
 
-  async function bookmarkPage(audible = true) {
+  /** Bookmarks the paragraph of the word open in the dictionary sheet. */
+  function bookmarkLookup() {
+    if (!lookup) return;
+
+    const range = lookup.range.cloneRange();
+    closeLookup();
+    void bookmarkPage(true, range);
+  }
+
+  async function bookmarkPage(audible = true, atRange?: Range) {
     const bookId = getBookIdSync();
     if (!bookId || !bookmarkManager || readingStateChanging) return;
 
@@ -2020,7 +2029,7 @@
       const userSelectedRange = $selectionToBookmarkEnabled$
         ? getRangeForUserSelection(window, lastSelectedRange)
         : undefined;
-      const bookmarkRange = userSelectedRange || customReadingPointRange;
+      const bookmarkRange = atRange || userSelectedRange || customReadingPointRange;
 
       pulseElement(bookmarkRange?.endContainer?.parentElement, 'add', 0.5, 500);
 
@@ -2029,6 +2038,9 @@
       if (userSelectedRange) {
         clearRange(window);
       }
+    } else if (atRange) {
+      pulseElement(atRange.endContainer?.parentElement, 'add', 0.5, 500);
+      data = bookmarkManager.formatBookmarkDataByRange(bookId, atRange);
     } else {
       data = bookmarkManager.formatBookmarkData(bookId, customReadingPointScrollOffset);
     }
@@ -2864,6 +2876,7 @@
       on:close={closeLookup}
       on:highlight={({ detail }) => highlightLookup(detail)}
       on:openHighlight={openLookupHighlight}
+      on:bookmark={bookmarkLookup}
     />
   {/if}
   <AnnotationSelectionToolbar
