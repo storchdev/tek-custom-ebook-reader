@@ -4,6 +4,7 @@
   import { quintOut } from 'svelte/easing';
   import Fa from 'svelte-fa';
   import {
+    faBookmark,
     faCheck,
     faCopy,
     faHighlighter,
@@ -37,6 +38,7 @@
     close: void;
     highlight: AnnotationColor;
     openHighlight: void;
+    bookmark: void;
   }>();
 
   let copied = false;
@@ -180,6 +182,15 @@
             <span>Highlight</span>
           </button>
         {/if}
+        <button
+          type="button"
+          class="dictionary-action"
+          title="Bookmark here"
+          aria-label="Bookmark here"
+          on:click={() => dispatch('bookmark')}
+        >
+          <Fa icon={faBookmark} />
+        </button>
         <button
           type="button"
           class="dictionary-action"

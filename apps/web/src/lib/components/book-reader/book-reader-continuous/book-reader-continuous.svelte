@@ -67,6 +67,7 @@
   } from '../types';
   import { AutoScrollerContinuous } from './auto-scroller-continuous';
   import { BookmarkManagerContinuous, type BookmarkPosData } from './bookmark-manager-continuous';
+  import { SYNCED_BOOKMARK_COLOR, isSameBookmarkPosition } from '$lib/data/synced-bookmark';
   import { CharacterStatsCalculator } from './character-stats-calculator';
   import { horizontalMouseWheel } from './horizontal-mouse-wheel';
   import { PageManagerContinuous } from './page-manager-continuous';
@@ -137,6 +138,8 @@
 
   export let bookmarkData: Promise<BooksDbBookmarkData | undefined>;
 
+  export let syncedBookmark: BooksDbBookmarkData | undefined = undefined;
+
   export let exploredCharCount: number;
 
   export let bookCharCount: number;
@@ -182,6 +185,8 @@
   let pageManagerConcrete: PageManagerContinuous | undefined;
 
   let bookmarkPos: BookmarkPosData | undefined;
+  let localBookmark: BooksDbBookmarkData | undefined;
+  let syncedBookmarkPos: BookmarkPosData | undefined;
 
   let scrollWhenReady: boolean;
 
@@ -282,11 +287,19 @@
     if (contentReadyEvent) {
       bookmarkPos = undefined;
       bookmarkData.then((data) => {
+        localBookmark = data;
         if (!data) return;
         bookmarkPos = bookmarkManagerConcrete?.getBookmarkBarPosition(data);
       });
     }
   }
+
+  $: bookmarksMatch = isSameBookmarkPosition(localBookmark, syncedBookmark);
+
+  $: syncedBookmarkPos =
+    contentReadyEvent && syncedBookmark && !bookmarksMatch
+      ? bookmarkManagerConcrete?.getBookmarkBarPosition(syncedBookmark)
+      : undefined;
 
   $: {
     if (browser) {
@@ -1004,11 +1017,37 @@
   />
 {/if}
 
+{#if syncedBookmarkPos}
+  {#if verticalMode}
+    <div
+      class="pointer-events-none absolute text-xl opacity-70"
+      style:color={SYNCED_BOOKMARK_COLOR}
+      style:right={`calc(${syncedBookmarkPos.right} + 1rem)`}
+      style:top={bookmarkAdjustment}
+      title="Synced bookmark"
+    >
+      <Fa icon={faBookmark} />
+    </div>
+  {:else}
+    <div
+      class="pointer-events-none absolute text-sm opacity-70 sm:text-xl"
+      style:color={SYNCED_BOOKMARK_COLOR}
+      style:left={bookmarkAdjustment}
+      style:top={`calc(${syncedBookmarkPos.top} + 1.5rem)`}
+      title="Synced bookmark"
+    >
+      <Fa icon={faBookmark} />
+    </div>
+  {/if}
+{/if}
+
 {#if bookmarkPos}
   {#if verticalMode}
     <div
-      class="pointer-events-none absolute text-xl opacity-25"
-      style:color={fontColor}
+      class="pointer-events-none absolute text-xl"
+      class:opacity-25={!bookmarksMatch}
+      class:opacity-70={bookmarksMatch}
+      style:color={bookmarksMatch ? SYNCED_BOOKMARK_COLOR : fontColor}
       style:right={`calc(${bookmarkPos.right} + 1rem)`}
       style:top={bookmarkAdjustment}
     >
@@ -1016,8 +1055,10 @@
     </div>
   {:else}
     <div
-      class="pointer-events-none absolute text-sm opacity-25 sm:text-xl"
-      style:color={fontColor}
+      class="pointer-events-none absolute text-sm sm:text-xl"
+      class:opacity-25={!bookmarksMatch}
+      class:opacity-70={bookmarksMatch}
+      style:color={bookmarksMatch ? SYNCED_BOOKMARK_COLOR : fontColor}
       style:left={bookmarkAdjustment}
       style:top={`calc(${bookmarkPos.top} + 1.5rem)`}
     >

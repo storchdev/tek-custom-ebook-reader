@@ -165,6 +165,16 @@
   import ConfirmDialog from '$lib/components/confirm-dialog.svelte';
   import RestartBookDialog from '$lib/components/book-reader/restart-book-dialog.svelte';
   import { createRestartBookmark } from '$lib/data/database/books-db/reading-state';
+  import {
+    BookmarkAdvance,
+    getBookmarkAdvance,
+    getBookmarkCharCount,
+    getCachedSyncedBookmark,
+    isSameBookmarkPosition,
+    setBookmarkAdvance,
+    setCachedSyncedBookmark
+  } from '$lib/data/synced-bookmark';
+  import SyncedBookmarkNotice from '$lib/components/book-reader/synced-bookmark-notice.svelte';
   import NumberDialog from '$lib/components/number-dialog.svelte';
   import { mergeEntries } from '$lib/components/merged-header-icon/merged-entries';
   import { preFilteredTitlesForStatistics$ } from '$lib/components/statistics/statistics-types';
@@ -315,6 +325,13 @@
   let isReplicating = false;
   let storedExploredCharacter = 0;
   let hasBookmarkData = false;
+  /** Bookmark on the sync target; undefined when sync is off or none exists */
+  let syncedBookmark: BooksDbBookmarkData | undefined;
+  /** Bookmark to write to the sync target on the next replication */
+  let pendingSyncedBookmark: { data: BooksDbBookmarkData; explicit: boolean } | undefined;
+  let bookmarkAdvance: BookmarkAdvance = BookmarkAdvance.Both;
+  let showSyncedBookmarkNotice = false;
+  let deviceBookmark: BooksDbBookmarkData | undefined;
   let blockDataUpdates = false;
   let trackerElm: BookReadingTracker;
   let showTrackerIcon = false;
@@ -380,16 +397,44 @@
 
         localStorageHandler.startContext(currentContext);
 
-        if (bookData.storageSource) {
-          externalStorageHandler = await getStorageHandlerByName(bookData.storageSource, true);
-        } else if ($autoReplication$ !== AutoReplicationType.Off) {
-          externalStorageHandler = await getStorageHandlerByName($syncTarget$);
-        }
-
         bookData.lastBookOpen = new Date().getTime();
 
         await localStorageHandler.updateLastRead(bookData);
-        await syncDownData(externalStorageHandler, currentContext);
+
+        try {
+          if (bookData.storageSource) {
+            externalStorageHandler = await getStorageHandlerByName(bookData.storageSource, true);
+          } else if ($autoReplication$ !== AutoReplicationType.Off) {
+            externalStorageHandler = await getStorageHandlerByName($syncTarget$);
+          }
+
+          await syncDownData(externalStorageHandler, currentContext);
+          await loadSyncedBookmark(externalStorageHandler, currentContext, bookData.id);
+          bookData = await saveExternalLastRead(externalStorageHandler, bookData);
+        } catch (error: any) {
+          // A book that only lives on external storage cannot open without it
+          if (bookData.storageSource || !bookData.elementHtml) {
+            throw error;
+          }
+
+          // Otherwise read the local copy and tell the user sync failed
+          externalStorageHandler = undefined;
+          syncedBookmark = getCachedSyncedBookmark(currentContext.title);
+
+          const message = `Could not sync with the sync target, reading local data instead: ${error.message}`;
+
+          logger.warn(message);
+
+          dialogManager.dialogs$.next([
+            {
+              component: MessageDialog,
+              props: {
+                title: 'Sync Error',
+                message
+              }
+            }
+          ]);
+        }
 
         if (!$statisticsEnabled$) {
           const wasNew = (
@@ -401,8 +446,6 @@
           }
         }
 
-        bookData = await saveExternalLastRead(externalStorageHandler, bookData);
-
         if (bookData.language) {
           document.documentElement.lang = bookData.language;
         }
@@ -410,6 +453,9 @@
         const message = `Error loading book: ${error.message}`;
 
         logger.warn(message);
+
+        // Keep the error visible after leaving for the library
+        dismissDialogs = false;
 
         dialogManager.dialogs$.next([
           {
@@ -730,6 +776,7 @@
     ($autoReplication$ === AutoReplicationType.Up || $autoReplication$ === AutoReplicationType.All);
 
   $: bookmarkData.then((data) => {
+    deviceBookmark = data;
     hasBookmarkData = !!data;
     storedExploredCharacter = data?.exploredCharCount || 0;
   });
@@ -1008,7 +1055,7 @@
 
         bookmarkData = Promise.resolve(data);
 
-        scheduleReplication(StorageDataType.PROGRESS);
+        queueSyncedBookmark(data, true);
       }
 
       if ($statisticsEnabled$ && $openTrackerOnCompletion$) {
@@ -1088,7 +1135,7 @@
         bookmarkData = Promise.resolve(firstPage);
         restarted = true;
         await tick();
-        scheduleReplication(StorageDataType.PROGRESS);
+        queueSyncedBookmark(firstPage, true);
       }
       if (changed.length || flushed?.[1]) scheduleReplication(StorageDataType.STATISTICS);
     } catch (error: any) {
@@ -1313,7 +1360,6 @@
         false,
         [context],
         [
-          StorageDataType.PROGRESS,
           StorageDataType.ANNOTATIONS,
           StorageDataType.STATISTICS,
           StorageDataType.READING_GOALS,
@@ -1959,9 +2005,23 @@
     readerTargetNavigation$.next(navigation);
   }
 
-  async function bookmarkPage(audible = true) {
+  /** Bookmarks the paragraph of the word open in the dictionary sheet. */
+  function bookmarkLookup() {
+    if (!lookup) return;
+
+    const range = lookup.range.cloneRange();
+    closeLookup();
+    void bookmarkPage(true, range);
+  }
+
+  async function bookmarkPage(audible = true, atRange?: Range) {
     const bookId = getBookIdSync();
     if (!bookId || !bookmarkManager || readingStateChanging) return;
+
+    // An automatic bookmark saves the top of the page. When the bookmark is already on this
+    // page (e.g. mid-page, from a device with other page breaks), keep its exact position
+    // instead of pulling it back to the top.
+    if (!audible && isPaginated && isBookmarkScreen) return;
 
     let data: BooksDbBookmarkData;
 
@@ -1969,7 +2029,7 @@
       const userSelectedRange = $selectionToBookmarkEnabled$
         ? getRangeForUserSelection(window, lastSelectedRange)
         : undefined;
-      const bookmarkRange = userSelectedRange || customReadingPointRange;
+      const bookmarkRange = atRange || userSelectedRange || customReadingPointRange;
 
       pulseElement(bookmarkRange?.endContainer?.parentElement, 'add', 0.5, 500);
 
@@ -1978,6 +2038,9 @@
       if (userSelectedRange) {
         clearRange(window);
       }
+    } else if (atRange) {
+      pulseElement(atRange.endContainer?.parentElement, 'add', 0.5, 500);
+      data = bookmarkManager.formatBookmarkDataByRange(bookId, atRange);
     } else {
       data = bookmarkManager.formatBookmarkData(bookId, customReadingPointScrollOffset);
     }
@@ -1988,7 +2051,146 @@
 
     bookmarkData = Promise.resolve(data);
 
+    // A bookmark the user made can move the synced one anywhere; automatic ones only forward
+    queueSyncedBookmark(data, audible);
+  }
+
+  /**
+   * Fetches the bookmark on the sync target without touching this device's bookmark,
+   * except on a device that has none yet: it starts where the synced one is.
+   */
+  async function loadSyncedBookmark(
+    storageHandler: BaseStorageHandler | undefined,
+    context: ReplicationContext,
+    bookId: number
+  ) {
+    syncedBookmark = undefined;
+    showSyncedBookmarkNotice = false;
+    bookmarkAdvance = getBookmarkAdvance(context.title);
+
+    if (!storageHandler || $autoReplication$ === AutoReplicationType.Off) {
+      return;
+    }
+
+    storageHandler.startContext(context);
+
+    const remote = await storageHandler.getProgress();
+
+    if (!remote || remote instanceof File) {
+      setCachedSyncedBookmark(context.title, undefined);
+      return;
+    }
+
+    syncedBookmark = { ...remote, dataId: bookId };
+    setCachedSyncedBookmark(context.title, syncedBookmark);
+
+    const local = await database.getBookmark(bookId);
+
+    if (!local) {
+      await database.putBookmark(syncedBookmark);
+    } else if (!isSameBookmarkPosition(local, syncedBookmark)) {
+      showSyncedBookmarkNotice = true;
+    }
+  }
+
+  function queueSyncedBookmark(data: BooksDbBookmarkData, explicit: boolean) {
+    if (bookmarkAdvance !== BookmarkAdvance.Both) {
+      return;
+    }
+
+    // Keep an explicit request queued even if an automatic save follows it
+    if (pendingSyncedBookmark?.explicit && !explicit) {
+      pendingSyncedBookmark = { data: pendingSyncedBookmark.data, explicit: true };
+      return;
+    }
+
+    pendingSyncedBookmark = { data, explicit };
     scheduleReplication(StorageDataType.PROGRESS);
+  }
+
+  async function uploadSyncedBookmark(context: ReplicationContext) {
+    const pending = pendingSyncedBookmark;
+
+    pendingSyncedBookmark = undefined;
+
+    if (!pending || !externalStorageHandler) {
+      return;
+    }
+
+    try {
+      // Fresh file list: another device may have moved the synced bookmark meanwhile
+      externalStorageHandler.clearData(false);
+      externalStorageHandler.startContext(context);
+
+      if (!pending.explicit) {
+        const remote = await externalStorageHandler.getProgress();
+
+        if (remote && !(remote instanceof File)) {
+          syncedBookmark = { ...remote, dataId: pending.data.dataId };
+          setCachedSyncedBookmark(context.title, syncedBookmark);
+
+          if ((getBookmarkCharCount(remote) ?? 0) > (getBookmarkCharCount(pending.data) ?? 0)) {
+            return;
+          }
+        }
+      }
+
+      if (isSameBookmarkPosition(pending.data, syncedBookmark)) {
+        return;
+      }
+
+      await externalStorageHandler.saveProgress(pending.data);
+
+      syncedBookmark = pending.data;
+      setCachedSyncedBookmark(context.title, syncedBookmark);
+    } catch (error) {
+      // Try again with the next replication unless something newer is queued
+      pendingSyncedBookmark = pendingSyncedBookmark || pending;
+
+      throw error;
+    }
+  }
+
+  async function scrollToSyncedBookmark() {
+    if (!syncedBookmark || !bookmarkManager) return;
+
+    showSyncedBookmarkNotice = false;
+
+    if (syncedBookmark.exploredCharCount !== exploredCharCount) {
+      pauseTracker(true);
+    }
+
+    await bookmarkManager.scrollToBookmark(syncedBookmark, customReadingPointScrollOffset);
+  }
+
+  /** Moves this device's bookmark to the synced one and goes there. */
+  async function useSyncedBookmarkHere() {
+    if (!syncedBookmark || !$rawBookData$) return;
+
+    const data = { ...syncedBookmark, dataId: $rawBookData$.id };
+
+    await database.putBookmark(data);
+    bookmarkData = Promise.resolve(data);
+    await scrollToSyncedBookmark();
+  }
+
+  /** Moves the synced bookmark to this device's bookmark. */
+  async function pushDeviceBookmark() {
+    const data = await bookmarkData;
+
+    if (!data || !externalStorageHandler) return;
+
+    showSyncedBookmarkNotice = false;
+    pendingSyncedBookmark = { data, explicit: true };
+    scheduleReplication(StorageDataType.PROGRESS);
+  }
+
+  function setAdvance(advance: BookmarkAdvance) {
+    bookmarkAdvance = advance;
+
+    if ($rawBookData$) {
+      setBookmarkAdvance($rawBookData$.title, advance);
+    }
   }
 
   async function scrollToBookmark() {
@@ -2065,6 +2267,21 @@
     }
 
     const currentHandlerStorageSource = $rawBookData$.storageSource || $syncTarget$;
+    const replicationContext = {
+      id: $rawBookData$.id,
+      title: $rawBookData$.title,
+      imagePath: $rawBookData$.coverImage
+    };
+    // The synced bookmark is written on its own, while the handler still returns parsed
+    // data: the device bookmark must not overwrite it
+    const otherData = dataToReplicate.filter((type) => type !== StorageDataType.PROGRESS);
+    let error: string | undefined;
+
+    if (dataToReplicate.includes(StorageDataType.PROGRESS)) {
+      error = await uploadSyncedBookmark(replicationContext)
+        .then(() => undefined)
+        .catch((err: any) => `Error saving synced bookmark: ${err.message}`);
+    }
 
     externalStorageHandler.updateSettings(
       window,
@@ -2077,19 +2294,17 @@
       currentHandlerStorageSource
     );
 
-    const error = await replicateData(
-      localStorageHandler,
-      externalStorageHandler,
-      !isSilent && $storageSource$ === externalStorageHandler.storageType,
-      [
-        {
-          id: $rawBookData$.id,
-          title: $rawBookData$.title,
-          imagePath: $rawBookData$.coverImage
-        }
-      ],
-      dataToReplicate
-    ).catch((err: any) => err.message);
+    if (otherData.length) {
+      const otherError = await replicateData(
+        localStorageHandler,
+        externalStorageHandler,
+        !isSilent && $storageSource$ === externalStorageHandler.storageType,
+        [replicationContext],
+        otherData
+      ).catch((err: any) => err.message);
+
+      error = error || otherError;
+    }
 
     externalStorageHandler.updateSettings(
       window,
@@ -2470,6 +2685,10 @@
       showFullscreenButton={fullscreenManager.fullscreenEnabled}
       autoScrollMultiplier={$multiplier$}
       {hasBookmarkData}
+      {deviceBookmark}
+      {syncedBookmark}
+      canPushBookmark={!!externalStorageHandler && upSyncEnabled}
+      {bookmarkAdvance}
       annotationCount={annotations.length}
       isFinished={$isBookFinished$}
       bind:isBookmarkScreen
@@ -2510,6 +2729,10 @@
       on:scrollToBookmarkClick={() => {
         scrollToBookmark();
       }}
+      on:scrollToSyncedBookmarkClick={scrollToSyncedBookmark}
+      on:useSyncedBookmarkClick={useSyncedBookmarkHere}
+      on:pushBookmarkClick={pushDeviceBookmark}
+      on:bookmarkAdvanceChange={({ detail }) => setAdvance(detail)}
       on:statisticsClick={() => {
         if ($rawBookData$) {
           $preFilteredTitlesForStatistics$ = new Set([$rawBookData$.title]);
@@ -2610,6 +2833,7 @@
     bind:bookCharCount
     bind:isBookmarkScreen
     bind:bookmarkData
+    {syncedBookmark}
     bind:autoScroller
     bind:bookmarkManager
     bind:pageManager
@@ -2652,6 +2876,7 @@
       on:close={closeLookup}
       on:highlight={({ detail }) => highlightLookup(detail)}
       on:openHighlight={openLookupHighlight}
+      on:bookmark={bookmarkLookup}
     />
   {/if}
   <AnnotationSelectionToolbar
@@ -2664,6 +2889,17 @@
     on:save={createAnnotation}
     on:dismiss={hideAnnotationComposer}
   />
+  {#if showSyncedBookmarkNotice && syncedBookmark}
+    <SyncedBookmarkNotice
+      {syncedBookmark}
+      {deviceBookmark}
+      fontSize={$fontSize$}
+      fontColor={$themeOption$?.fontColor ?? ''}
+      backgroundColor={$backgroundColor$ ?? ''}
+      on:jump={useSyncedBookmarkHere}
+      on:dismiss={() => (showSyncedBookmarkNotice = false)}
+    />
+  {/if}
   {$initBookmarkData$ ?? ''}
   {$initAnnotations$ ?? ''}
   {$setBackgroundColor$ ?? ''}
