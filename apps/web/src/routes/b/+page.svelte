@@ -2009,6 +2009,11 @@
     const bookId = getBookIdSync();
     if (!bookId || !bookmarkManager || readingStateChanging) return;
 
+    // An automatic bookmark saves the top of the page. When the bookmark is already on this
+    // page (e.g. mid-page, from a device with other page breaks), keep its exact position
+    // instead of pulling it back to the top.
+    if (!audible && isPaginated && isBookmarkScreen) return;
+
     let data: BooksDbBookmarkData;
 
     if (isPaginated) {
