@@ -1643,6 +1643,11 @@
     overflow-y: auto;
   }
 
+  .reader-toolbar-menu .app-menu-item {
+    padding: 0.5rem 0.75rem;
+    font-size: var(--reader-ui-control-font-size);
+  }
+
   .reader-toolbar-menu .app-menu-item > :first-child {
     flex: 0 0 1rem;
   }
@@ -1652,9 +1657,9 @@
     align-items: center;
     gap: 0.75rem;
     border-top: 1px solid var(--app-chrome-border);
-    padding: 0.875rem;
+    padding: 0.75rem;
     color: var(--app-chrome-text);
-    font-size: 0.875rem;
+    font-size: var(--reader-ui-small-font-size);
   }
 
   .reader-toolbar-menu-status {
