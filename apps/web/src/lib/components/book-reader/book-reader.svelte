@@ -154,6 +154,8 @@
 
   export let bookmarkData: Promise<BooksDbBookmarkData | undefined>;
 
+  export let syncedBookmark: BooksDbBookmarkData | undefined = undefined;
+
   export let autoScroller: AutoScroller | undefined;
 
   export let bookmarkManager: BookmarkManager | undefined;
@@ -891,6 +893,7 @@
       bind:exploredCharCount
       bind:bookCharCount
       bind:bookmarkData
+      {syncedBookmark}
       bind:autoScroller
       bind:bookmarkManager
       bind:pageManager
@@ -942,6 +945,7 @@
       bind:bookCharCount
       bind:isBookmarkScreen
       bind:bookmarkData
+      {syncedBookmark}
       bind:bookmarkManager
       bind:pageManager
       bind:sectionNavigator

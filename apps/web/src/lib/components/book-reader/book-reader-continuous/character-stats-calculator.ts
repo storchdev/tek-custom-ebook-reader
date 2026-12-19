@@ -152,6 +152,14 @@ export class CharacterStatsCalculator {
     return formatPos(this.paragraphPos[index], this.direction) || 0;
   }
 
+  /** Char count of a bookmark on the paragraph holding the range, as a scroll there would give. */
+  getCharCountAtRange(range: Range) {
+    const index = binarySearchNodeInRange(this.paragraphs, range);
+    const pos = this.paragraphPos[index];
+    if (index < 0 || typeof pos !== 'number' || Number.isNaN(pos)) return undefined;
+    return this.getCharCountByScrollPos(pos);
+  }
+
   getCharCountToPoint(customReadingPoint: Range) {
     const index = Math.max(0, binarySearchNodeInRange(this.paragraphs, customReadingPoint));
     return this.accumulatedCharCount[index - 1] || 0;

@@ -154,6 +154,30 @@ export class SectionCharacterStatsCalculator {
     };
   }
 
+  /**
+   * Where a bookmark in this section is drawn on its own page, measured even while another page
+   * is showing. Undefined when the bookmark is in another section.
+   */
+  getBookmarkPlacement(charCount: number, scrollPos = this.getScrollPosByCharCount(charCount)) {
+    if (scrollPos === -1 || !this.calculator) return undefined;
+
+    const { bookmarkPos } = this.calculator.getBookMarkPosForSection(
+      this.getSectionStartCount(),
+      charCount
+    );
+    // Rects are measured at the current scroll position; move them onto the bookmark's page.
+    // Pages advance along x in horizontal text, and vertical text only uses x, which does not scroll.
+    const offset = this.virtualScrollPos$.getValue() - scrollPos;
+
+    return {
+      pageScrollPos: scrollPos,
+      bookmarkPos:
+        bookmarkPos && !this.verticalMode && offset
+          ? { ...bookmarkPos, left: bookmarkPos.left + offset }
+          : bookmarkPos
+    };
+  }
+
   getOffsetToRange(customReadingPointRange: Range | undefined, columns: number) {
     if (!customReadingPointRange) {
       return 0;

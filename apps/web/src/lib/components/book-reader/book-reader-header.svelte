@@ -3,7 +3,10 @@
   import { faBookmark as farBookmark } from '@fortawesome/free-regular-svg-icons';
   import {
     faArrowLeft,
+    faArrowUpFromBracket,
     faBookmark as fasBookmark,
+    faCheck,
+    faCloud,
     faChevronUp,
     faCrosshairs,
     faGear,
@@ -21,6 +24,13 @@
   import Popover from '$lib/components/popover/popover.svelte';
   import SoundToggle from '$lib/components/sound-toggle.svelte';
   import { customReadingPointEnabled$, viewMode$ } from '$lib/data/store';
+  import type { BooksDbBookmarkData } from '$lib/data/database/books-db/versions/books-db';
+  import {
+    BookmarkAdvance,
+    SYNCED_BOOKMARK_COLOR,
+    formatBookmarkProgress,
+    isSameBookmarkPosition
+  } from '$lib/data/synced-bookmark';
   import { ViewMode } from '$lib/data/view-mode';
   import { getReaderChromeStyle } from '$lib/functions/reader-typography';
   import { isOnOldUrl } from '$lib/functions/utils';
@@ -34,6 +44,10 @@
   export let showFullscreenButton: boolean;
   export let isBookmarkScreen: boolean;
   export let hasBookmarkData: boolean;
+  export let deviceBookmark: BooksDbBookmarkData | undefined = undefined;
+  export let syncedBookmark: BooksDbBookmarkData | undefined = undefined;
+  export let canPushBookmark = false;
+  export let bookmarkAdvance: BookmarkAdvance = BookmarkAdvance.Both;
   export let bookTitle = '';
   export let fontSize = 20;
   export let fontColor = '';
@@ -45,6 +59,10 @@
     tocClick: void;
     bookmarkClick: void;
     scrollToBookmarkClick: void;
+    scrollToSyncedBookmarkClick: void;
+    useSyncedBookmarkClick: void;
+    pushBookmarkClick: void;
+    bookmarkAdvanceChange: BookmarkAdvance;
     jumpClick: void;
     completeBook: void;
     restartBook: void;
@@ -63,8 +81,17 @@
     hideControls: void;
   }>();
 
-  type Action = Exclude<Parameters<typeof dispatch>[0], 'hideControls'>;
-  type MenuItem = { label: string; icon: IconDefinition; action: Action };
+  type Action =
+    | Exclude<Parameters<typeof dispatch>[0], 'hideControls' | 'bookmarkAdvanceChange'>
+    | 'toggleBookmarkAdvance';
+  type MenuItem = {
+    label: string;
+    icon: IconDefinition;
+    action: Action;
+    color?: string;
+    hint?: string;
+    checked?: boolean;
+  };
   let menu: Popover;
   $: readerHeaderStyle = getReaderChromeStyle({ fontSize, fontColor, backgroundColor });
   $: menuItems = [
@@ -83,7 +110,51 @@
       action: 'bookmarkClick'
     },
     ...(hasBookmarkData
-      ? [{ label: 'Return to bookmark', icon: faRotateLeft, action: 'scrollToBookmarkClick' }]
+      ? [
+          {
+            label: syncEnabled ? 'Return to my bookmark' : 'Return to bookmark',
+            icon: faRotateLeft,
+            action: 'scrollToBookmarkClick',
+            hint: syncEnabled ? formatBookmarkProgress(deviceBookmark) : undefined
+          }
+        ]
+      : []),
+    ...(syncedBookmark && !bookmarksMatch
+      ? [
+          {
+            label: 'Go to synced bookmark',
+            icon: fasBookmark,
+            action: 'scrollToSyncedBookmarkClick',
+            color: SYNCED_BOOKMARK_COLOR,
+            hint: formatBookmarkProgress(syncedBookmark)
+          },
+          {
+            label: 'Move my bookmark to synced',
+            icon: faCloud,
+            action: 'useSyncedBookmarkClick',
+            color: SYNCED_BOOKMARK_COLOR
+          }
+        ]
+      : []),
+    ...(canPushBookmark && hasBookmarkData && !bookmarksMatch
+      ? [
+          {
+            label: 'Move synced bookmark to mine',
+            icon: faArrowUpFromBracket,
+            action: 'pushBookmarkClick',
+            color: SYNCED_BOOKMARK_COLOR
+          }
+        ]
+      : []),
+    ...(canPushBookmark
+      ? [
+          {
+            label: 'Bookmarks also move synced',
+            icon: faCheck,
+            action: 'toggleBookmarkAdvance',
+            checked: bookmarkAdvance === BookmarkAdvance.Both
+          }
+        ]
       : []),
     ...(isFinished
       ? [
@@ -134,7 +205,19 @@
       : [])
   ] as MenuItem[];
 
+  $: syncEnabled = !!syncedBookmark || canPushBookmark;
+  $: bookmarksMatch = isSameBookmarkPosition(deviceBookmark, syncedBookmark);
+
   function runAction(action: Action) {
+    if (action === 'toggleBookmarkAdvance') {
+      // Keep the menu open so the new state is visible
+      dispatch(
+        'bookmarkAdvanceChange',
+        bookmarkAdvance === BookmarkAdvance.Both ? BookmarkAdvance.Device : BookmarkAdvance.Both
+      );
+      return;
+    }
+
     // Navigation unmounts the menu and supplies its own sound.
     if (action !== 'statisticsClick') menu.toggleOpen();
     dispatch(action);
@@ -234,10 +317,20 @@
             <button
               type="button"
               class="app-menu-item"
+              role={item.checked === undefined ? undefined : 'menuitemcheckbox'}
+              aria-checked={item.checked === undefined ? undefined : item.checked}
               data-sound={item.action === 'statisticsClick' ? 'none' : undefined}
               on:click={() => runAction(item.action)}
             >
-              <Fa icon={item.icon} /><span>{item.label}</span>
+              {#if item.checked === undefined}
+                <span style:color={item.color}><Fa icon={item.icon} /></span>
+              {:else}
+                <span class="reader-menu-check" class:reader-menu-check--on={item.checked}>
+                  {#if item.checked}<Fa icon={item.icon} />{/if}
+                </span>
+              {/if}
+              <span>{item.label}</span>
+              {#if item.hint}<span class="reader-menu-hint">{item.hint}</span>{/if}
             </button>
           {/each}
           {#if $viewMode$ === ViewMode.Continuous}
@@ -261,3 +354,31 @@
     </div>
   </div>
 </nav>
+
+<style>
+  .reader-menu-hint {
+    margin-left: auto;
+    padding-left: 0.75rem;
+    opacity: 0.55;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .reader-menu-check {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1em;
+    height: 1em;
+    border: 1px solid currentColor;
+    border-radius: 0.25em;
+    font-size: 0.85em;
+    opacity: 0.6;
+  }
+
+  .reader-menu-check--on {
+    border-color: #0ea5e9;
+    background: #0ea5e9;
+    color: #fff;
+    opacity: 1;
+  }
+</style>

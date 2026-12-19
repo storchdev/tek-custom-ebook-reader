@@ -48,8 +48,19 @@ export class BookmarkManagerContinuous implements BookmarkManager {
     };
   }
 
-  formatBookmarkDataByRange(bookId: number): BooksDbBookmarkData {
-    return this.formatBookmarkData(bookId);
+  formatBookmarkDataByRange(bookId: number, range?: Range): BooksDbBookmarkData {
+    const exploredCharCount = range ? this.calculator.getCharCountAtRange(range) : undefined;
+    if (exploredCharCount === undefined) return this.formatBookmarkData(bookId);
+
+    const bookCharCount = this.calculator.charCount;
+
+    // No scroll value: the bookmark is placed on its paragraph from the char count
+    return {
+      dataId: bookId,
+      exploredCharCount,
+      progress: bookCharCount > 0 ? exploredCharCount / bookCharCount : 0,
+      lastBookmarkModified: new Date().getTime()
+    };
   }
 
   getBookmarkBarPosition(bookmarkData: BooksDbBookmarkData): BookmarkPosData | undefined {
