@@ -9,6 +9,7 @@ import { CharacterStatsCalculator } from '$lib/components/book-reader/book-reade
 import { binarySearchNoNegative } from '$lib/functions/binary-search';
 import { dev } from '$app/environment';
 import { formatPos } from '$lib/functions/format-pos';
+import { getReaderViewportRect } from '$lib/functions/reader-viewport';
 
 export class SectionCharacterStatsCalculator {
   readonly charCount: number;
@@ -161,10 +162,7 @@ export class SectionCharacterStatsCalculator {
   getBookmarkPlacement(charCount: number, scrollPos = this.getScrollPosByCharCount(charCount)) {
     if (scrollPos === -1 || !this.calculator) return undefined;
 
-    const { bookmarkPos } = this.calculator.getBookMarkPosForSection(
-      this.getSectionStartCount(),
-      charCount
-    );
+    const bookmarkPos = this.getBookmarkPosOnPage(charCount, scrollPos);
     // Rects are measured at the current scroll position; move them onto the bookmark's page.
     // Pages advance along x in horizontal text, and vertical text only uses x, which does not scroll.
     const offset = this.virtualScrollPos$.getValue() - scrollPos;
@@ -176,6 +174,26 @@ export class SectionCharacterStatsCalculator {
           ? { ...bookmarkPos, left: bookmarkPos.left + offset }
           : bookmarkPos
     };
+  }
+
+  /** Whether any part of the paragraph bookmarked by the count is on the page at scrollPos. */
+  isBookmarkParagraphOnPage(charCount: number, scrollPos: number) {
+    return !!this.getBookmarkPosOnPage(charCount, scrollPos);
+  }
+
+  private getBookmarkPosOnPage(charCount: number, scrollPos: number) {
+    const viewport = getReaderViewportRect(this.scrollEl);
+    const offset = scrollPos - this.virtualScrollPos$.getValue();
+    const start = (this.verticalMode ? viewport.top : viewport.left) + offset;
+    const end = start + (this.verticalMode ? this.getHeight() : this.getWidth());
+
+    return this.calculator?.getBookmarkFragmentPos(
+      this.getSectionStartCount(),
+      charCount,
+      (rect) =>
+        (this.verticalMode ? rect.bottom : rect.right) > start + 1 &&
+        (this.verticalMode ? rect.top : rect.left) < end - 1
+    );
   }
 
   getOffsetToRange(customReadingPointRange: Range | undefined, columns: number) {

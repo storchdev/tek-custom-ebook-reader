@@ -19,7 +19,8 @@ function setup(currentIndex = 0) {
     getSectionIndexByCharCount: () => 2,
     getScrollPosByCharCount: () => 240,
     getCharCountByBookmarkScrollPos: () => 0,
-    isCurrentSectionEnd: () => false
+    isCurrentSectionEnd: () => false,
+    isBookmarkParagraphOnPage: () => false
   } as unknown as Args[0];
   const scrolls: number[] = [];
   const pageManager = {
@@ -29,7 +30,8 @@ function setup(currentIndex = 0) {
       return match ? Number(match[1]) : -1;
     },
     getCurrentBookmarkPosition: () => 4200,
-    getLastBookmarkPosition: () => 5040
+    getLastBookmarkPosition: () => 5040,
+    isBookmarkPosition: (position: number) => position % 420 === 0
   } as unknown as Args[1];
   const ready = new Subject<{ index: number; calculator: Args[0] }>();
   const index = new BehaviorSubject(currentIndex);
@@ -230,4 +232,21 @@ test('a bookmark at the end of the book does not request a nonexistent section',
   await state.manager.scrollToBookmark({ ...state.bookmark, sectionId: 'section-2' });
   assert.equal(state.index.getValue(), 2);
   assert.deepEqual(state.scrolls, [5040]);
+});
+
+test('a bookmarked paragraph split over pages stays on the page it was bookmarked on', async (t) => {
+  const state = setup(1);
+  t.mock.method(state.calculator, 'isBookmarkParagraphOnPage', () => true);
+  const saved = state.manager.formatBookmarkDataByRange(7, {} as Range);
+  assert.equal(saved.scrollX, 4200);
+  assert.equal(state.manager.getBookmarkScrollPosition(saved), 4200);
+  await state.manager.scrollToBookmark(saved);
+  assert.deepEqual(state.scrolls, [4200]);
+});
+
+test('a split paragraph bookmark saved with other page sizes falls back to its paragraph', (t) => {
+  const state = setup(1);
+  t.mock.method(state.calculator, 'isBookmarkParagraphOnPage', () => true);
+  const bookmark = { ...state.bookmark, sectionId: 'section-1', scrollX: 4100 };
+  assert.equal(state.manager.getBookmarkScrollPosition(bookmark), 240);
 });

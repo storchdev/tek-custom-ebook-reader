@@ -156,7 +156,11 @@ export class BookmarkManagerPaginated implements BookmarkManager {
       storedPosition !== undefined &&
       storedPosition >= 0 &&
       storedPosition <= this.pageManager.getLastBookmarkPosition() &&
-      calc.getCharCountByBookmarkScrollPos(storedPosition) === charCount
+      (calc.getCharCountByBookmarkScrollPos(storedPosition) === charCount ||
+        // A bookmarked paragraph may start before or end after the page it was bookmarked on
+        (!storedPositionOnly &&
+          this.pageManager.isBookmarkPosition(storedPosition) &&
+          calc.isBookmarkParagraphOnPage(charCount, storedPosition)))
     ) {
       return storedPosition;
     }
@@ -179,9 +183,16 @@ export class BookmarkManagerPaginated implements BookmarkManager {
       return this.pageManager.getCurrentBookmarkPosition();
     }
 
+    const currentPosition = this.pageManager.getCurrentBookmarkPosition();
+
+    // Keep the bookmark on the page it was made on when its paragraph is split over pages
+    if (this.calculator.isBookmarkParagraphOnPage(exploredCharCount, currentPosition)) {
+      return currentPosition;
+    }
+
     const scrollPos = this.calculator.getScrollPosByCharCount(exploredCharCount);
 
-    return scrollPos < 0 ? this.pageManager.getCurrentBookmarkPosition() : scrollPos;
+    return scrollPos < 0 ? currentPosition : scrollPos;
   }
 
   private getStoredBookmarkPosition(bookmarkData: BooksDbBookmarkData) {

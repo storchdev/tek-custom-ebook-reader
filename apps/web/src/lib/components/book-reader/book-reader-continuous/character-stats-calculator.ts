@@ -165,30 +165,67 @@ export class CharacterStatsCalculator {
     return this.accumulatedCharCount[index - 1] || 0;
   }
 
+  /**
+   * Like getBookMarkPosForSection, but measured on the part of the paragraph that the filter
+   * accepts. A paragraph split over pages has one box per page, and the box around all of them
+   * starts at the top of the page rather than at the paragraph.
+   */
+  getBookmarkFragmentPos(
+    startCount: number,
+    charCount: number,
+    isOnPage: (rect: DOMRect) => boolean
+  ) {
+    const container = this.getBookmarkContainer(startCount, charCount);
+    if (!container) return undefined;
+
+    const range = this.document.createRange();
+    range.selectNode(container);
+    const rect = Array.from(range.getClientRects()).find(
+      (box) => box.width > 0 && box.height > 0 && isOnPage(box)
+    );
+
+    return rect && this.getBookmarkPosForRect(container, rect);
+  }
+
+  private getBookmarkContainer(startCount: number, charCount: number) {
+    // The first paragraph node that goes beyond the count is the bookmarked one
+    const index = binarySearchNoNegative(this.accumulatedCharCount, charCount - startCount);
+    const node = this.paragraphs.find(
+      (_, i) => i >= index && this.accumulatedCharCount[i] + startCount > charCount
+    );
+
+    return node && this.getParagraphContainer(node);
+  }
+
+  private getParagraphContainer(node: Node): Node {
+    return node.parentElement ? node.parentElement.closest('p') || node.parentElement : node;
+  }
+
   private processSectionBookmarkIteration(index: number, startCount: number, charCount: number) {
     const currentCharSum = this.accumulatedCharCount[index] + startCount;
 
     let bookmarkPos;
 
     if (currentCharSum > charCount) {
-      let container = this.paragraphs[index];
+      const container = this.getParagraphContainer(this.paragraphs[index]);
 
-      if (container.parentElement) {
-        container = container.parentElement.closest('p') || container.parentElement;
-      }
-
-      const { top, right, left } = getNodeBoundingRect(this.document, container);
-      const lineSize = this.getFirstLineSize(container);
-
-      // lineCenter: center of the paragraph's first line, so the marker can sit on the text
-      // rather than on the top edge of the (taller) line box
-      bookmarkPos =
-        this.axis === 'horizontal'
-          ? { left: right, lineCenter: lineSize ? right - lineSize / 2 : undefined }
-          : { top, left, lineCenter: lineSize ? top + lineSize / 2 : undefined };
+      bookmarkPos = this.getBookmarkPosForRect(
+        container,
+        getNodeBoundingRect(this.document, container)
+      );
     }
 
     return bookmarkPos;
+  }
+
+  private getBookmarkPosForRect(container: Node, { top, right, left }: DOMRect) {
+    const lineSize = this.getFirstLineSize(container);
+
+    // lineCenter: center of the paragraph's first line, so the marker can sit on the text
+    // rather than on the top edge of the (taller) line box
+    return this.axis === 'horizontal'
+      ? { left: right, lineCenter: lineSize ? right - lineSize / 2 : undefined }
+      : { top, left, lineCenter: lineSize ? top + lineSize / 2 : undefined };
   }
 
   private getFirstLineSize(container: Node) {

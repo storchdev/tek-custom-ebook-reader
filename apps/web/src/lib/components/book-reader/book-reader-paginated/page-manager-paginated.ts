@@ -159,6 +159,11 @@ export class PageManagerPaginated implements PageManager {
     return this.snapToColumnStart(currentPosition);
   }
 
+  /** False for positions saved with other page sizes, which fall between two columns. */
+  isBookmarkPosition(scrollPos: number) {
+    return Math.abs(this.snapToColumnStart(scrollPos) - scrollPos) < 1;
+  }
+
   getSectionIndexById(sectionId: string) {
     return this.sectionIds.indexOf(sectionId);
   }
